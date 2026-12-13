@@ -1,0 +1,14 @@
+{
+  "method": "PostgreSQL log_connections=on for one 15 s step at 80 RPS (1,200 requests, all HTTP 200); counted 'connection authorized: user=meter_api_runtime' log lines before and after the step, then reset log_connections.",
+  "layout": "PostgreSQL CPUs 0-1, both API workers CPUs 2-3, load client CPUs 8-11",
+  "requests": 1200,
+  "new_api_runtime_connections": {
+    "pool_size_0": 3861,
+    "pool_size_10": 71
+  },
+  "new_connections_per_request": {
+    "pool_size_0": 3.22,
+    "pool_size_10": 0.06
+  },
+  "note": "Counts include worker start-up checks and the harness's reconciliation statements in the same step."
+}
