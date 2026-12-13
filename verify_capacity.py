@@ -183,6 +183,15 @@ def _distribution_name():
     return None
 
 
+def _is_2xx(sample):
+    return sample["status"] is not None and 200 <= sample["status"] < 300
+
+
+def _was_shed(sample):
+    """A 503 the API marked as turned away before any work (safe to retry)."""
+    return sample["status"] == 503 and sample.get("outcome") == "not_accepted"
+
+
 def _request(client, index, due, target_rps, tokens, repetition, step_number):
     account = index % len(tokens)
     kind = index % 10
@@ -198,6 +207,7 @@ def _request(client, index, due, target_rps, tokens, repetition, step_number):
     sent = time.perf_counter()
     status = None
     accepted = None
+    outcome = None
     transport_error = None
     response_error = None
     try:
@@ -211,6 +221,11 @@ def _request(client, index, due, target_rps, tokens, repetition, step_number):
         if path == "/api/usage" and 200 <= status < 300:
             try:
                 accepted = response.json().get("accepted")
+            except (ValueError, AttributeError) as error:
+                response_error = type(error).__name__
+        elif status == 503:
+            try:
+                outcome = response.json().get("outcome")
             except (ValueError, AttributeError) as error:
                 response_error = type(error).__name__
     except httpx.HTTPError as error:
@@ -227,6 +242,7 @@ def _request(client, index, due, target_rps, tokens, repetition, step_number):
         "units": units,
         "status": status,
         "accepted": accepted,
+        "outcome": outcome,
         "transport_error": transport_error,
         "response_error": response_error,
         "latency_ms": (finished - sent) * 1000,
@@ -295,6 +311,8 @@ def _step_summary(schedule, samples, elapsed, pressure, counter_deltas, max_acco
         for sample in samples
     )
     latencies = [sample["latency_ms"] for sample in samples]
+    served = [sample["latency_ms"] for sample in samples if _is_2xx(sample)]
+    shed = sum(_was_shed(sample) for sample in samples)
     path_counts = Counter(f"{sample['method']} {sample['path']}" for sample in samples)
     target_rps = schedule["target_rps"]
     result = {
@@ -316,6 +334,14 @@ def _step_summary(schedule, samples, elapsed, pressure, counter_deltas, max_acco
             "p99": quantile(latencies, 0.99),
             "max": max(latencies, default=0),
         },
+        # Overload view: what clients actually got done, and how fast.
+        "goodput_2xx_rps": len(served) / elapsed if elapsed else 0,
+        "latency_ms_2xx_only": {
+            "p50": quantile(served, 0.50),
+            "p95": quantile(served, 0.95),
+            "p99": quantile(served, 0.99),
+        },
+        "shed_not_accepted_503": shed,
         "max_scheduling_lag_ms": max((sample["scheduling_lag_ms"] for sample in samples), default=0),
         "request_mix": dict(sorted(path_counts.items())),
         "client_threads": CLIENT_THREADS,
@@ -336,12 +362,16 @@ def _check(checks, name, passed, details):
 
 def _reconcile(url, oracle_store, accounts, clients, samples, repetition, step_number, checks):
     accepted_by_account = {index: {} for index in range(len(accounts))}
+    shed_by_account = {index: set() for index in range(len(accounts))}
     successful_usage_responses = True
     for sample in samples:
         if sample["path"] != "/api/usage":
             continue
         if sample["status"] == 200 and sample["accepted"] is True:
             accepted_by_account[sample["account"]][sample["event_id"]] = sample["units"]
+        elif _was_shed(sample):
+            # Turned away before any SQL: must not appear in the ledger.
+            shed_by_account[sample["account"]].add(sample["event_id"])
         else:
             successful_usage_responses = False
 
@@ -357,13 +387,18 @@ def _reconcile(url, oracle_store, accounts, clients, samples, repetition, step_n
             ).fetchall()
             observed = {row[0]: row[1] for row in observed_rows}
             expected = accepted_by_account[account_index]
-            account_ledger_ok = len(observed_rows) == len(observed) and observed == expected
+            shed_persisted = len(shed_by_account[account_index] & observed.keys())
+            account_ledger_ok = (
+                len(observed_rows) == len(observed) and observed == expected and shed_persisted == 0
+            )
             ledger_passed = ledger_passed and account_ledger_ok
             ledger_details.append(
                 {
                     "account": account_index,
                     "accepted": len(expected),
                     "persisted": len(observed_rows),
+                    "shed_not_accepted": len(shed_by_account[account_index]),
+                    "shed_but_persisted": shed_persisted,
                     "passed": account_ledger_ok,
                 }
             )
@@ -400,7 +435,8 @@ def _reconcile(url, oracle_store, accounts, clients, samples, repetition, step_n
             )
     _check(
         checks,
-        f"run {repetition} step {step_number}: accepted usage events appear exactly once in the ledger",
+        f"run {repetition} step {step_number}: accepted usage events appear exactly once in the ledger"
+        " and turned-away events not at all",
         ledger_passed,
         ledger_details,
     )
@@ -593,6 +629,7 @@ def run(
             "repetitions": repetitions,
             "client_threads": CLIENT_THREADS,
             "runtime_db_pool_size_per_worker": int(os.environ.get("METER_DB_POOL_SIZE", "0")),
+            "max_in_flight_per_worker": int(os.environ.get("METER_MAX_IN_FLIGHT", "0")),
             "httpx_pool_connections_per_worker": CLIENT_CONNECTIONS_PER_WORKER,
             "tenants_per_step": TENANT_COUNT,
             "per_account_allowance_per_60_seconds": ACCOUNT_REQUEST_LIMIT,
@@ -660,6 +697,7 @@ def run(
             "verify_http.py",
             "verify_workload.py",
             "verify_capacity.py",
+            "overload.py",
             "tests/test_capacity.py",
             "requirements.txt",
             "requirements-dev.txt",
@@ -682,6 +720,13 @@ def main():
         help="METER_DB_POOL_SIZE for both API workers (0 = one new connection per database call)",
     )
     parser.add_argument(
+        "--max-in-flight",
+        type=int,
+        choices=range(0, 1025),
+        metavar="0-1024",
+        help="METER_MAX_IN_FLIGHT for both API workers (0 = no load shedding)",
+    )
+    parser.add_argument(
         "--worker-cpus",
         type=lambda v: {int(c) for c in v.split(",")},
         help="pin both API workers to these CPUs (e.g. 2,3) so the load client can run on other cores",
@@ -698,6 +743,8 @@ def main():
         parser.error("Choose a new evidence path; existing reports are immutable")
     if args.db_pool_size is not None:
         os.environ["METER_DB_POOL_SIZE"] = str(args.db_pool_size)  # inherited by the workers
+    if args.max_in_flight is not None:
+        os.environ["METER_MAX_IN_FLIGHT"] = str(args.max_in_flight)
     report = run(
         os.environ.get("TEST_DATABASE_URL") or os.environ["ADMIN_DATABASE_URL"],
         repetitions=args.runs,
