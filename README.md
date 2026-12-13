@@ -10,11 +10,11 @@ Retries, late events and corrections make API usage bills change. Meterwork reco
 
 ## Result
 
-- **Found the throughput ceiling and lifted it 2.7x.** A stepped load test capped out at **120 requests/s**. More cores and no-flush commits did not move it: the API opened about 3 new database connections per request. Reusing connections raised the ceiling to **320 requests/s** in both runs, p95 under 20 ms ([capacity](docs/CAPACITY.md)).
+- **Found the throughput ceiling and lifted it 2.7x.** A stepped load test capped out at **120 requests/s**. More cores and no-flush commits did not move it: the API opened about 3 new database connections per request. Reusing connections raised the ceiling to **320 requests/s** in both runs, p95 under 20 ms. Past the ceiling the API now turns extra requests away with a fast 503: at 480 requests/s, p95 **44 ms instead of about 2 s** ([capacity](docs/CAPACITY.md)).
 - **Found and fixed a quota bug.** A per-process quota let one account double its allowance across two API workers. I moved admission into PostgreSQL, then killed a worker after a confirmed commit and retried through the survivor: **32 checks pass**. A separate 30-second load ran **350 requests across two workers with no HTTP errors, p95 199 ms** ([proof](docs/MULTIWORKER.md)).
 - **A late correction is explained, not hidden.** The previous revision stays; the change is broken down to a **-150-cent invoice change** and a **+1,500 microUSD rounding residual** (14 checks, [details](docs/FINANCE_BRIDGE.md)).
 - **A locked database fails safely.** Locked writes return 503, the old statement survives, and a same-ID retry reconciles exactly once (17 checks over 14 requests, [details](docs/REQUEST_RECOVERY.md)).
-- 225 Python tests and 27 runtime acceptance checks ([runtime security](docs/RUNTIME_SECURITY.md)).
+- 237 Python tests and 27 runtime acceptance checks ([runtime security](docs/RUNTIME_SECURITY.md)).
 
 ```mermaid
 flowchart LR
@@ -47,7 +47,7 @@ python -m starter.client         # send, replay and correct an event, export the
 
 - Synthetic data and seeded activity. Statements are estimates; no payments are collected. No real customers.
 - The public site is a read-only snapshot with no hosted backend. The API runs locally.
-- Capacity is measured on one machine over loopback, not in the cloud. Above 320 requests/s the API queues instead of shedding load.
+- Capacity is measured on one machine over loopback, not in the cloud. Load shedding protects latency past the ceiling; it does not add capacity.
 - AI-assisted build and review.
 
 More: [full evidence, verify commands and threat checks](docs/DETAILS.md) · [what changes at 100x](docs/SCALING.md) · [contract](docs/CONTRACT.md) · [CI](https://github.com/VasilenData/usage-metering-platform/actions)
