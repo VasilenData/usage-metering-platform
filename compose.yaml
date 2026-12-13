@@ -24,6 +24,7 @@ services:
     environment:
       METER_RUNTIME_DATABASE_URL: postgresql://meter_api_runtime:${METER_RUNTIME_PASSWORD}@postgres:5432/meterline
       METER_DB_POOL_SIZE: ${METER_DB_POOL_SIZE:-10}
+      METER_MAX_IN_FLIGHT: ${METER_MAX_IN_FLIGHT:-8}
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
       bootstrap:

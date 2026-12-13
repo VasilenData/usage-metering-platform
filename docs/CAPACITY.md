@@ -4,6 +4,8 @@
 
 Evidence: [before-pool.json](capacity/before-pool.json) · [pooled.json](capacity/pooled.json) · [diagnosis runs and scripts](capacity/diagnosis/)
 
+**Past the ceiling the API now turns extra requests away instead of queueing them. At 480 requests per second, successful throughput rose from 357 to 448 per second and p95 fell from about 2 s to 44 ms** ([load shedding](#overload-load-shedding)).
+
 ## Method
 
 - Two Uvicorn API workers. Open-loop load: requests go out on a fixed schedule whether or not earlier ones finished, so a slow server cannot slow the client down.
@@ -27,7 +29,7 @@ Run 1 / run 2. Completed RPS rounded to whole numbers.
 | 480 | not run | | 162 / 175, fail | 6,021 / 5,728 |
 
 - **Before:** ceiling 120 RPS in both runs. All 60 correctness checks passed.
-- **After:** ceiling 320 RPS in both runs. 88 of 90 checks passed; the 2 failures are explained under [Overload](#overload-and-the-2-failed-checks).
+- **After:** ceiling 320 RPS in both runs. 88 of 90 checks passed; the 2 failures are explained under [Overload](#overload-load-shedding).
 
 ## Finding the cause
 
@@ -65,11 +67,28 @@ The same 80 RPS step now opens **71 new API connections instead of 3,861**. The 
 
 At 400 RPS the two workers used 194% of their 2 cores ([CPU samples](capacity/diagnosis/cpu-samples.json)). The limit is now Python request handling, not the database. Worker CPU per request fell by about 43%: 0.68% of a core per RPS at 120 RPS before, 0.39% at 320 RPS after.
 
-## Overload and the 2 failed checks
+## Overload: load shedding
 
-At 480 RPS, above the ceiling, throughput collapsed to 162 / 175 RPS with p95 near 6 s. 7 and 3 of 7,200 requests got no response within the client's 15 s timeout. The ledger check also requires every usage request to return 200, so it failed for that step in both runs. Every account's accepted events were still in the ledger exactly once, and all 18 statement checks matched the oracle.
+**The problem.** At 480 RPS, above the ceiling, throughput collapsed to 162 / 175 RPS with p95 near 6 s. 7 and 3 of 7,200 requests got no response within the client's 15 s timeout. The ledger check requires every usage request to get an answer, so it failed for that step in both runs: those are the 2 failed checks above. Every accepted event was still in the ledger exactly once, and all 18 statement checks matched the oracle. The cause was queueing: every request was accepted, so past the ceiling they waited behind each other.
 
-The API does not shed load yet: overload queues requests instead of rejecting them quickly. The next step is a bound on in-flight requests that returns 503 with `Retry-After`.
+**The fix.** [overload.py](../overload.py) caps the API requests in progress per worker (`METER_MAX_IN_FLIGHT`; off by default, 8 in `compose.yaml`). Above the cap a worker answers `503` with `Retry-After: 1` and `"outcome": "not_accepted"` at once, before it reads the body, authenticates or runs any SQL. A turned-away request has no side effect, so it is always safe to retry. The load test checks that: a usage event that got this 503 must never appear in the ledger.
+
+**Measured.** Four settings in one session, same CPU pinning, two runs each, 15-second steps. "Successful" means 2xx responses per second; p95 is for those responses.
+
+| Cap per worker | Turned away at 120-320 RPS | 400 RPS: successful, p95 | 480 RPS: successful, p95 | 480 RPS: turned away |
+|---|---:|---:|---:|---:|
+| off | 0 | 387 / 386, 459 / 402 ms | 367 / 348, 1,909 / 2,648 ms | 0 |
+| 4 | 10 of 20,400 | 395 / 396, 17 / 17 ms | 456 / 459, 19 / 19 ms | 4.9% / 4.4% |
+| **8 (default)** | **0** | **396 / 399, 34 / 18 ms** | **448 / 448, 43 / 44 ms** | **6.6% / 6.4%** |
+| 16 | 0 | 395 / 393, 74 / 84 ms | 432 / 443, 92 / 90 ms | 9.6% / 7.3% |
+
+- At 480 RPS, cap 8 served 448 successful requests a second in both runs, against a mean of 357 without the cap (+25%), and p95 fell from 1.9-2.6 s to 43-44 ms. The 6.4-6.6% it turned away got an answer at once instead of waiting.
+- No request went unanswered in any of the 40 steps. All 200 correctness checks passed across the four files, and no turned-away usage event reached the ledger.
+- Why 8: it turned nothing away up to 320 RPS and passed the 400 step in both runs. Cap 4 gave the lowest latency but turned away 10 requests at normal load and failed the 400 step once (1.22% 503s against the 1% limit). Cap 16 let latency rise and turned more away at 480.
+- Shedding protects latency and accepted work above the ceiling; it does not add capacity. The 480 step still fails the ceiling definition because more than 1% of requests get 503.
+- **Variation between sessions.** In this session the API without the cap passed 400 RPS in both runs (p95 459 and 402 ms, just under the 500 ms limit) and held 367 / 348 RPS at 480 with no timeouts, better than the earlier session. The code path was the same apart from the pass-through check and a shared header constant. So the cap is compared only within one session, and the headline ceiling stays at the earlier, lower 320 RPS: both sessions passed it.
+
+Evidence: [cap-off.json](capacity/load-shedding/cap-off.json) · [cap-4.json](capacity/load-shedding/cap-4.json) · [cap-8.json](capacity/load-shedding/cap-8.json) · [cap-16.json](capacity/load-shedding/cap-16.json)
 
 ## Limits
 
@@ -89,4 +108,7 @@ taskset -c 8-11 python verify_capacity.py --runs 2 --step-seconds 15 \
   --rates 20,40,80,120,160,240 --worker-cpus 2,3 --db-pool-size 0 --output local-evidence/before.json
 taskset -c 8-11 python verify_capacity.py --runs 2 --step-seconds 15 \
   --rates 20,40,80,120,160,240,320,400,480 --worker-cpus 2,3 --db-pool-size 10 --output local-evidence/pooled.json
+# Load shedding: repeat with --max-in-flight 0, 4, 8 and 16
+taskset -c 8-11 python verify_capacity.py --runs 2 --step-seconds 15 \
+  --rates 120,240,320,400,480 --worker-cpus 2,3 --db-pool-size 10 --max-in-flight 8 --output local-evidence/cap-8.json
 ```

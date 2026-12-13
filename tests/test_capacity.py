@@ -2,6 +2,8 @@ import pytest
 
 from verify_capacity import (
     DEFAULT_RATES,
+    _step_summary,
+    _was_shed,
     build_step_schedule,
     evaluate_step,
     select_capacity,
@@ -108,3 +110,43 @@ def test_repeatability_reports_variance_for_shared_rates_only():
             },
         }
     ]
+
+
+def _sample(status, latency_ms, outcome=None):
+    return {
+        "status": status,
+        "outcome": outcome,
+        "latency_ms": latency_ms,
+        "transport_error": None if status else "ReadTimeout",
+        "response_error": None,
+        "method": "POST",
+        "path": "/api/usage",
+        "scheduling_lag_ms": 0,
+    }
+
+
+def test_only_not_accepted_503s_count_as_shed():
+    assert _was_shed(_sample(503, 1, "not_accepted"))
+    # A database 503 after a possible commit is not a safe rejection.
+    assert not _was_shed(_sample(503, 1, "unknown"))
+    assert not _was_shed(_sample(200, 1))
+    assert not _was_shed(_sample(None, 15000))
+
+
+def test_overload_summary_separates_served_from_shed_and_never_raises_the_ceiling():
+    samples = [
+        _sample(200, 10),
+        _sample(200, 30),
+        _sample(503, 1, "not_accepted"),
+        _sample(503, 2, "unknown"),
+        _sample(None, 15000),
+    ]
+
+    summary = _step_summary({"step": 1, "target_rps": 5, "offering_seconds": 1}, samples, 2.0, {}, {}, 1)
+
+    assert summary["goodput_2xx_rps"] == 1.0
+    assert summary["latency_ms_2xx_only"] == {"p50": 10, "p95": 30, "p99": 30}
+    assert summary["latency_ms"]["max"] == 15000
+    assert summary["shed_not_accepted_503"] == 1
+    assert summary["non_2xx_share"] == 0.6
+    assert summary["passed"] is False

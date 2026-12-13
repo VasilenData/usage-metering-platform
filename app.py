@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from analytics import assigned_variant
 from billing import month_bounds
 from demo import overview, run_scenario
+from overload import Admission, InFlightLimit, parse_limit
 from rate_limits import TEMPORARY_DATABASE_ERRORS, DatabaseRateLimits
 from runtime_store import RuntimeStore, open_pool
 from store import Capacity, Conflict
@@ -27,6 +28,14 @@ from store import Capacity, Conflict
 logger = logging.getLogger("meter")
 store = None
 limits = DatabaseRateLimits(lambda: store)
+admission = Admission()
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+}
 
 
 @asynccontextmanager
@@ -41,6 +50,7 @@ async def lifespan(application):
     pool_size = int(os.environ.get("METER_DB_POOL_SIZE", "0"))
     if not 0 <= pool_size <= 64:
         raise ValueError("METER_DB_POOL_SIZE must be between 0 (off) and 64")
+    admission.limit = parse_limit(os.environ.get("METER_MAX_IN_FLIGHT", "0"))
     pool = open_pool(runtime_url, pool_size) if pool_size else None
     try:
         store = RuntimeStore(runtime_url, pool=pool)
@@ -155,11 +165,7 @@ async def protections(request: Request, call_next):
 
     def protected(response):
         # Early middleware rejections need the same cache/security policy as success.
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-        )
+        response.headers.update(SECURITY_HEADERS)
         response.headers["Cache-Control"] = (
             "no-store"
             if request.url.path.startswith("/api/") or response.status_code >= 400
@@ -248,6 +254,11 @@ async def protections(request: Request, call_next):
                 headers={"Retry-After": "2"},
             )
         )
+
+
+# Added last, so it runs first: an overloaded worker turns requests away
+# before they read a body, authenticate or touch the database.
+app.add_middleware(InFlightLimit, admission=admission, headers=SECURITY_HEADERS.items())
 
 
 @app.exception_handler(ValueError)
