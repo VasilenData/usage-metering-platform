@@ -1,6 +1,6 @@
 # What changes at 100x
 
-A design note, not a measurement. The measured ceiling today is 320 requests per second on two workers, up from 120 after connection reuse ([capacity](CAPACITY.md)). The workers are now CPU-bound, so the next steps are more workers and load shedding before any of the changes below.
+A design note, not a measurement. The measured ceiling today is 320 requests per second on two workers, up from 120 after connection reuse ([capacity](CAPACITY.md)). The workers are now CPU-bound. Load shedding is in place (a per-worker cap on requests in progress keeps p95 near 44 ms at 480 requests per second), so the next step is more workers before any of the changes below.
 
 | Part | Today | Likely limit at 100x | Change |
 |---|---|---|---|
