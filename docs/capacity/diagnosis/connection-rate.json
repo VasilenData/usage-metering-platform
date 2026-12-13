@@ -1,0 +1,11 @@
+{
+  "seconds_per_measurement": 6,
+  "new_connection_per_query_per_second": {
+    "1": 182.4,
+    "8": 510.1,
+    "32": 509.7
+  },
+  "reused_connection_queries_per_second": {
+    "8": 11022.1
+  }
+}
