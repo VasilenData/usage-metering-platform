@@ -39,7 +39,7 @@ The timings in that file come from one remote client and include network time. T
    - `METER_DB_POOL_SIZE=3`
    - `METER_MAX_IN_FLIGHT=8`
 
-   Each push to `main` redeploys.
+   The service was created from the public repo URL, so Render does not redeploy on push. After a code change, use Manual Deploy > Deploy latest commit, then rerun the smoke test.
 
 ## Limits
 
