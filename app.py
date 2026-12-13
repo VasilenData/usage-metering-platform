@@ -21,7 +21,7 @@ from analytics import assigned_variant
 from billing import month_bounds
 from demo import overview, run_scenario
 from rate_limits import TEMPORARY_DATABASE_ERRORS, DatabaseRateLimits
-from runtime_store import RuntimeStore
+from runtime_store import RuntimeStore, open_pool
 from store import Capacity, Conflict
 
 logger = logging.getLogger("meter")
@@ -37,8 +37,17 @@ async def lifespan(application):
         for name in ("ADMIN_DATABASE_URL", "DATABASE_URL", "TEST_DATABASE_URL", "METER_RUNTIME_PASSWORD")
     ):
         raise ValueError("HTTP process must not receive an administrative DATABASE_URL")
-    store = RuntimeStore(os.environ["METER_RUNTIME_DATABASE_URL"])
-    yield
+    runtime_url = os.environ["METER_RUNTIME_DATABASE_URL"]
+    pool_size = int(os.environ.get("METER_DB_POOL_SIZE", "0"))
+    if not 0 <= pool_size <= 64:
+        raise ValueError("METER_DB_POOL_SIZE must be between 0 (off) and 64")
+    pool = open_pool(runtime_url, pool_size) if pool_size else None
+    try:
+        store = RuntimeStore(runtime_url, pool=pool)
+        yield
+    finally:
+        if pool is not None:
+            pool.close()
 
 
 app = FastAPI(
