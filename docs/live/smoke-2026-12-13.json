@@ -1,0 +1,127 @@
+{
+  "generated_at": "2026-12-13T16:58:54.057854+00:00",
+  "base_url": "https://meterwork.onrender.com",
+  "scope": "Bounded smoke test of the free-tier deployment. Not a load or capacity test.",
+  "all_checks_passed": true,
+  "checks": {
+    "healthz_ok": true,
+    "index_served": true,
+    "security_headers": true,
+    "demo_overview": true,
+    "write_requires_token": true,
+    "sandbox_created": true,
+    "ingest_accepted": true,
+    "retry_accepted": true,
+    "conflicting_reuse_rejected_409": true,
+    "retry_counted_once": true,
+    "statement_published": true,
+    "correction_accepted": true,
+    "statement_republished": true,
+    "two_statement_revisions_kept": true,
+    "tenant_isolation": true
+  },
+  "first_request_ms": 230.2,
+  "warm_healthz_ms_median": 190.8,
+  "steps": [
+    {
+      "step": "healthz (first request, may include wake-up)",
+      "status": 200,
+      "ms": 230.2
+    },
+    {
+      "step": "healthz warm 1",
+      "status": 200,
+      "ms": 190.8
+    },
+    {
+      "step": "healthz warm 2",
+      "status": 200,
+      "ms": 180.4
+    },
+    {
+      "step": "healthz warm 3",
+      "status": 200,
+      "ms": 191.3
+    },
+    {
+      "step": "healthz warm 4",
+      "status": 200,
+      "ms": 174.1
+    },
+    {
+      "step": "healthz warm 5",
+      "status": 200,
+      "ms": 195.1
+    },
+    {
+      "step": "index page",
+      "status": 200,
+      "ms": 172.9
+    },
+    {
+      "step": "public demo overview",
+      "status": 200,
+      "ms": 228.7
+    },
+    {
+      "step": "usage without token",
+      "status": 401,
+      "ms": 189.6
+    },
+    {
+      "step": "create sandbox tenant",
+      "status": 201,
+      "ms": 203.2
+    },
+    {
+      "step": "ingest usage",
+      "status": 200,
+      "ms": 227.7
+    },
+    {
+      "step": "exact retry of same event",
+      "status": 200,
+      "ms": 337.4
+    },
+    {
+      "step": "same id, different units",
+      "status": 409,
+      "ms": 226.9
+    },
+    {
+      "step": "tenant overview",
+      "status": 200,
+      "ms": 575.4
+    },
+    {
+      "step": "publish statement",
+      "status": 200,
+      "ms": 236.2
+    },
+    {
+      "step": "ingest correction",
+      "status": 200,
+      "ms": 224.7
+    },
+    {
+      "step": "republish statement",
+      "status": 200,
+      "ms": 223.7
+    },
+    {
+      "step": "list statements",
+      "status": 200,
+      "ms": 564.2
+    },
+    {
+      "step": "create second tenant",
+      "status": 201,
+      "ms": 210.9
+    },
+    {
+      "step": "second tenant overview",
+      "status": 200,
+      "ms": 240.3
+    }
+  ]
+}
