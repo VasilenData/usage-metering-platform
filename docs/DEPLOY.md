@@ -1,0 +1,54 @@
+# Deploy on free tiers
+
+**Live:** https://meterwork.onrender.com
+
+| Part | Service | Plan | Region |
+|---|---|---|---|
+| API + site | Render web service, this repo's `Dockerfile` | Free | Frankfurt |
+| Database | Neon PostgreSQL 18 | Free | Frankfurt (AWS eu-central-1) |
+
+Cost: €0. No payment card is on either account. Synthetic sandbox data only: no customers and no money collected.
+
+## Proof
+
+Smoke test on 2026-12-13 against the live URL: **15 of 15 checks pass** ([smoke-2026-12-13.json](live/smoke-2026-12-13.json)).
+
+It checks health, the served site, security headers, the public demo, 401 without a token, sandbox creation, ingest, an exact retry accepted and counted once, 409 on a conflicting reuse of the same event ID, statement publish, a correction, the republish keeping both revisions, and tenant isolation.
+
+Run it again (it refuses to overwrite an existing file):
+
+```sh
+python verify_live.py --base-url https://meterwork.onrender.com --output docs/live/smoke-<date>.json
+```
+
+The timings in that file come from one remote client and include network time. They are not a server benchmark. Capacity numbers in [CAPACITY.md](CAPACITY.md) come from local runs.
+
+## How it was set up
+
+1. **Neon.** Create a project (Postgres only). Run the bootstrap with the owner's direct (non-pooled) URL:
+
+   ```sh
+   ADMIN_DATABASE_URL="<owner URL>&options=-c%20createrole_self_grant%3Dset" \
+   METER_RUNTIME_PASSWORD="<generated>" python bootstrap_runtime.py
+   ```
+
+   Neon's owner role is not a superuser. Without `createrole_self_grant=set` the bootstrap stops at `must be able to SET ROLE "meter_control"`, because `ALTER ... OWNER TO meter_control` needs that grant.
+
+2. **Render.** New Web Service from the public repo, Docker runtime, Free plan, health check path `/healthz`. Environment variables (values stay in Render):
+   - `METER_RUNTIME_DATABASE_URL`: the restricted `meter_api_runtime` role, `sslmode=require`
+   - `METER_DB_POOL_SIZE=3`
+   - `METER_MAX_IN_FLIGHT=8`
+
+   Each push to `main` redeploys.
+
+## Limits
+
+- **The service sleeps after 15 minutes idle.** The first request after that can take up to about a minute while it wakes ([Render free tier](https://render.com/docs/free)). Neon's free compute also scales to zero.
+- **Free usage caps.** If the monthly free hours or build minutes run out, Render suspends the service or pauses builds until the next month. With no card on file, nothing is charged.
+- **Bounded storage.** At most 64 live sandboxes. Each expires after 1 hour and holds at most 500 events ([runtime_schema.sql](../runtime_schema.sql)).
+- **Shared anonymous allowance.** Forwarded headers are ignored because no trusted proxy is configured. Anonymous visitors are counted by the proxy address, so a burst can return 429 sooner. This fails safe.
+- Not a load-test target.
+
+## Undo
+
+Delete the Render service and the Neon project. Nothing else depends on them.
