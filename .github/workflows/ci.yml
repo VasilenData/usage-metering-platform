@@ -88,6 +88,11 @@ jobs:
         with:
           ref: ae0fb03000cee395047f1a90e7186950dd6a6b9f
           path: published-evidence-source
+      - name: Fetch source for the November 15 starter and recovery evidence
+        uses: actions/checkout@v4
+        with:
+          ref: 1b667beb2603b24b0ac6412fb087312d74ddcc51
+          path: nov15-evidence-source
       - name: Verify fresh and historical evidence against their own source
         run: |
           python - <<'PY'
@@ -108,8 +113,8 @@ jobs:
               ('local-evidence/multiworker-ci.json', Path('.')),
               ('local-evidence/request-recovery-ci.json', Path('.')),
               ('local-evidence/starter.json', Path('.')),
-              ('docs/starter-2026-11-15.json', Path('.')),
-              ('docs/request-recovery-2026-11-15.json', Path('.')),
+              ('docs/starter-2026-11-15.json', Path('nov15-evidence-source')),
+              ('docs/request-recovery-2026-11-15.json', Path('nov15-evidence-source')),
               ('local-evidence/finance-export-ci/report.json', Path('.')),
               ('web/finance-bridge/report.json', Path('published-evidence-source')),
           ]:
