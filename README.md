@@ -6,6 +6,8 @@
 
 Retries, late events and corrections make API usage bills change. Meterwork records usage that can't be edited, prices it with effective-dated rates, and publishes each statement as a new revision that traces back to its events.
 
+**Live API:** https://meterwork.onrender.com (free tier; the first request after idle can take up to a minute) · [deploy notes](docs/DEPLOY.md)
+
 [View the result](https://vasilendata.github.io/usage-metering-platform/#reconciliation) · [First-use guide](https://vasilendata.github.io/usage-metering-platform/start/) · [Full evidence](docs/DETAILS.md)
 
 ## Result
@@ -15,6 +17,7 @@ Retries, late events and corrections make API usage bills change. Meterwork reco
 - **A late correction is explained, not hidden.** The previous revision stays; the change is broken down to a **-150-cent invoice change** and a **+1,500 microUSD rounding residual** (14 checks, [details](docs/FINANCE_BRIDGE.md)).
 - **A locked database fails safely.** Locked writes return 503, the old statement survives, and a same-ID retry reconciles exactly once (17 checks over 14 requests, [details](docs/REQUEST_RECOVERY.md)).
 - 237 Python tests and 27 runtime acceptance checks ([runtime security](docs/RUNTIME_SECURITY.md)).
+- **Deployed on free tiers.** A smoke test against the live URL passes **15 of 15 checks**, including retry deduplication, a 409 on conflicting event reuse, a correction that keeps both statement revisions, and tenant isolation ([deploy](docs/DEPLOY.md)).
 
 ```mermaid
 flowchart LR
@@ -46,10 +49,10 @@ python -m starter.client         # send, replay and correct an event, export the
 ## Limits
 
 - Synthetic data and seeded activity. Statements are estimates; no payments are collected. No real customers.
-- The public site is a read-only snapshot with no hosted backend. The API runs locally.
+- The live API runs on free tiers (Render Free + Neon Free, Frankfurt) with synthetic sandbox data. It sleeps when idle and is not a load-test target. The GitHub Pages site is a read-only snapshot.
 - Capacity is measured on one machine over loopback, not in the cloud. Load shedding protects latency past the ceiling; it does not add capacity.
 - AI-assisted build and review.
 
 More: [full evidence, verify commands and threat checks](docs/DETAILS.md) · [what changes at 100x](docs/SCALING.md) · [contract](docs/CONTRACT.md) · [CI](https://github.com/VasilenData/usage-metering-platform/actions)
 
-**Stack:** Python 3.12, FastAPI, PostgreSQL 17, psycopg_pool, pytest, Hypothesis, Docker Compose, GitHub Actions.
+**Stack:** Python 3.12, FastAPI, PostgreSQL 17, psycopg_pool, pytest, Hypothesis, Docker Compose, GitHub Actions, Render, Neon.
