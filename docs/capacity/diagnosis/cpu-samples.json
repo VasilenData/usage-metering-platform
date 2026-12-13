@@ -1,0 +1,63 @@
+{
+  "method": "cpu_sampler.py: /proc utime+stime over 8 s in the middle of one 15 s step; percent of one core. Only processes alive at both samples are counted, so short-lived PostgreSQL backends (one per connection without the pool) are missed; use the worker figures.",
+  "layout": "PostgreSQL CPUs 0-1, both API workers CPUs 2-3, load client CPUs 8-11",
+  "samples": [
+    {
+      "pool_size_per_worker": 0,
+      "target_rps": 120,
+      "postgres": {
+        "processes": 7,
+        "busiest_pct_of_one_core": 0.2,
+        "total_pct_of_one_core": 0.2
+      },
+      "client": {
+        "processes": 4,
+        "busiest_pct_of_one_core": 15.4,
+        "total_pct_of_one_core": 15.4
+      },
+      "worker": {
+        "processes": 2,
+        "busiest_pct_of_one_core": 42.7,
+        "total_pct_of_one_core": 81.7
+      }
+    },
+    {
+      "pool_size_per_worker": 10,
+      "target_rps": 320,
+      "client": {
+        "processes": 4,
+        "busiest_pct_of_one_core": 30.8,
+        "total_pct_of_one_core": 30.8
+      },
+      "postgres": {
+        "processes": 14,
+        "busiest_pct_of_one_core": 5.8,
+        "total_pct_of_one_core": 35.5
+      },
+      "worker": {
+        "processes": 2,
+        "busiest_pct_of_one_core": 67.9,
+        "total_pct_of_one_core": 124.4
+      }
+    },
+    {
+      "pool_size_per_worker": 10,
+      "target_rps": 400,
+      "client": {
+        "processes": 4,
+        "busiest_pct_of_one_core": 38.4,
+        "total_pct_of_one_core": 38.4
+      },
+      "postgres": {
+        "processes": 15,
+        "busiest_pct_of_one_core": 13.9,
+        "total_pct_of_one_core": 92.5
+      },
+      "worker": {
+        "processes": 2,
+        "busiest_pct_of_one_core": 113.1,
+        "total_pct_of_one_core": 193.6
+      }
+    }
+  ]
+}
