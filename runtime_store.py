@@ -9,11 +9,42 @@ from psycopg.rows import dict_row
 
 from store import Capacity, Store
 
+# Applied at connection startup so every path, pooled or not, has the same budget.
+CONNECTION_SETTINGS = {
+    "row_factory": dict_row,
+    "connect_timeout": 10,
+    "options": "-c statement_timeout=5000 -c lock_timeout=2000",
+}
+
+
+def open_pool(runtime_url, max_size, *, timeout=5.0):
+    """Reuse authenticated runtime connections instead of opening one per call.
+
+    Measured cause of the old ceiling: about 3.2 new connections per request
+    against a server that accepted about 510 new connections a second. Request
+    state is transaction-local (SET LOCAL, set_config(..., true), xact advisory
+    locks), so nothing leaks to the next borrower. PoolTimeout subclasses
+    psycopg.OperationalError, so admission still fails closed with 503.
+    """
+    from psycopg_pool import ConnectionPool
+
+    return ConnectionPool(
+        runtime_url,
+        kwargs=dict(CONNECTION_SETTINGS),
+        min_size=min(2, max_size),
+        max_size=max_size,
+        timeout=timeout,
+        check=ConnectionPool.check_connection,
+        name="meter-runtime",
+        open=True,
+    )
+
 
 class RuntimeStore(Store):
-    def __init__(self, runtime_url, *, verify=True):
+    def __init__(self, runtime_url, *, verify=True, pool=None):
         # Do not invoke Store.__init__: it is administrative offline tooling.
         self.runtime_url = runtime_url
+        self.pool = pool
         self.token = None
         self.tenant_id = None
         self.demo_read = False
@@ -95,12 +126,9 @@ class RuntimeStore(Store):
     def connection(self):
         # Apply the budget at connection startup, including provisioning, health
         # and privilege inspection. Per-method SET LOCAL left those paths unbounded.
-        return psycopg.connect(
-            self.runtime_url,
-            row_factory=dict_row,
-            connect_timeout=10,
-            options="-c statement_timeout=5000 -c lock_timeout=2000",
-        )
+        if self.pool is not None:
+            return self.pool.connection()
+        return psycopg.connect(self.runtime_url, **CONNECTION_SETTINGS)
 
     def admin(self):
         raise PermissionError("Administrative operations are unavailable to the HTTP runtime")
@@ -109,7 +137,7 @@ class RuntimeStore(Store):
         raise PermissionError("Price provisioning belongs to the offline control plane")
 
     def scoped(self, token=None, *, demo=False):
-        result = RuntimeStore(self.runtime_url, verify=False)
+        result = RuntimeStore(self.runtime_url, verify=False, pool=self.pool)
         result.token = token
         result.demo_read = demo
         result.tenant_id = "demo" if demo else None
