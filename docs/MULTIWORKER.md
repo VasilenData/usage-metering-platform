@@ -54,7 +54,7 @@ For a real installation migration, stop all old API workers first. Apply `config
 
 - Synthetic local/CI traffic, one PostgreSQL node, two local API workers. No hosted API, TLS/proxy, internet latency, customer traffic, failover or availability claim.
 - Authentication still occurs before admission. The limiter cannot bound invalid-bearer authentication or connection-creation costs, and it does not provide denial-of-service protection. Shared compute, database and 64-sandbox capacity remain shared resources.
-- The limit bounds logical rows/timestamp arrays, **not disk bytes**: PostgreSQL MVCC writes still need vacuum and disk monitoring. The per-kind admission lock and connection-per-operation design limit throughput.
+- The limit bounds logical rows/timestamp arrays, **not disk bytes**: PostgreSQL MVCC writes still need vacuum and disk monitoring. The per-kind admission lock limits throughput. Opening a connection per operation was the measured limit until pooling ([capacity](CAPACITY.md)).
 - The clock is PostgreSQL wall time; a large clock adjustment changes expiration behavior. A conservative 60-second retry hint is retained for 429 responses.
 - Database-pressure observations sample `pg_stat_activity` every 50ms; short peaks can be missed. Database counter deltas update asynchronously. The bounded offered load is not a measured maximum capacity, production SLA or evidence of sustained adoption.
 - Worker death after observed commit is tested. Database restart, failover, power loss and database restore during live traffic are separate boundaries. AI-assisted implementation/tests do not establish independent review or unaided interview performance.
