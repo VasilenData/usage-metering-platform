@@ -29,6 +29,8 @@ flowchart LR
   STMT --> UI
 ```
 
+**Data model:** grain, keys, history strategy and consumers for every table are in [docs/DATA_MODEL.md](docs/DATA_MODEL.md).
+
 ## Run it
 
 Python 3.12+ and Docker Compose v2. Local only, no cloud account.
