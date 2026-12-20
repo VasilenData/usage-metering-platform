@@ -274,6 +274,12 @@ def health():
     return {"status": "ok", "version": "1.0.0"}
 
 
+@app.get("/internal/admission")
+def admission_status():
+    # Counters of the worker that answers; not under /api/, so never shed itself.
+    return admission.snapshot()
+
+
 @app.get("/api/demo")
 def public_demo():
     return overview(store.scoped(demo=True), "demo")
