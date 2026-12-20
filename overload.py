@@ -28,6 +28,10 @@ class Admission:
     in_flight: int = 0
     shed: int = 0
 
+    def snapshot(self):
+        """Current counters for this worker process (each worker keeps its own)."""
+        return {"limit": self.limit, "in_flight": self.in_flight, "shed": self.shed}
+
 
 def parse_limit(value):
     """Validate METER_MAX_IN_FLIGHT: 0 (off) to MAX_LIMIT."""
