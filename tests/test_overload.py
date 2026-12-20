@@ -128,3 +128,27 @@ def test_app_refuses_to_start_with_an_invalid_limit(monkeypatch):
 def test_guard_runs_before_every_other_middleware():
     # Starlette runs the most recently added middleware first.
     assert app_module.app.user_middleware[0].cls is InFlightLimit
+
+
+def test_snapshot_reports_limit_in_flight_and_shed():
+    gate = Admission(limit=3, in_flight=1, shed=7)
+    assert gate.snapshot() == {"limit": 3, "in_flight": 1, "shed": 7}
+
+
+def test_admission_endpoint_reports_live_counters_and_is_never_shed():
+    gate = app_module.admission
+    before = (gate.limit, gate.in_flight, gate.shed)
+
+    async def scenario():
+        async with client(app_module.app) as http:
+            gate.limit, gate.in_flight, gate.shed = 1, 1, 4  # the only API slot is busy
+            full = await http.get("/internal/admission")
+            assert full.status_code == 200
+            assert full.json() == {"limit": 1, "in_flight": 1, "shed": 4}
+            assert (await http.get("/api/demo")).status_code == 503  # shed
+            assert (await http.get("/internal/admission")).json()["shed"] == 5
+
+    try:
+        run(scenario())
+    finally:
+        gate.limit, gate.in_flight, gate.shed = before
