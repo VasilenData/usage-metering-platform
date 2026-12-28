@@ -15,7 +15,9 @@ Smoke test on 2026-12-13 against the live URL: **15 of 15 checks pass** ([smoke-
 
 It checks health, the served site, security headers, the public demo, 401 without a token, sandbox creation, ingest, an exact retry accepted and counted once, 409 on a conflicting reuse of the same event ID, statement publish, a correction, the republish keeping both revisions, and tenant isolation.
 
-Run it again (it refuses to overwrite an existing file):
+**Checked daily.** [live-smoke.yml](../.github/workflows/live-smoke.yml) reruns the same test from GitHub Actions every day at 05:41 UTC (GitHub may start it late) and fails the run if any check fails. First run, 2026-12-28: 15 of 15 ([run](https://github.com/VasilenData/usage-metering-platform/actions/runs/52248675604)). Each run creates one disposable sandbox that expires after an hour, so the daily check does not grow the database.
+
+Run it yourself (it refuses to overwrite an existing file):
 
 ```sh
 python verify_live.py --base-url https://meterwork.onrender.com --output docs/live/smoke-<date>.json
