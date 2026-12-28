@@ -6,6 +6,8 @@
 
 Retries, late events and corrections make API usage bills change. Meterwork records usage that can't be edited, prices it with effective-dated rates, and publishes each statement as a new revision that traces back to its events.
 
+[![live smoke](https://github.com/VasilenData/usage-metering-platform/actions/workflows/live-smoke.yml/badge.svg)](https://github.com/VasilenData/usage-metering-platform/actions/workflows/live-smoke.yml)
+
 **Live API:** https://meterwork.onrender.com (free tier; the first request after idle can take up to a minute) · [deploy notes](docs/DEPLOY.md)
 
 [View the result](https://vasilendata.github.io/usage-metering-platform/#reconciliation) · [First-use guide](https://vasilendata.github.io/usage-metering-platform/start/) · [Full evidence](docs/DETAILS.md)
@@ -17,7 +19,7 @@ Retries, late events and corrections make API usage bills change. Meterwork reco
 - **A late correction is explained, not hidden.** The previous revision stays; the change is broken down to a **-150-cent invoice change** and a **+1,500 microUSD rounding residual** (14 checks, [details](docs/FINANCE_BRIDGE.md)).
 - **A locked database fails safely.** Locked writes return 503, the old statement survives, and a same-ID retry reconciles exactly once (17 checks over 14 requests, [details](docs/REQUEST_RECOVERY.md)).
 - 237 Python tests and 27 runtime acceptance checks ([runtime security](docs/RUNTIME_SECURITY.md)).
-- **Deployed on free tiers.** A smoke test against the live URL passes **15 of 15 checks**, including retry deduplication, a 409 on conflicting event reuse, a correction that keeps both statement revisions, and tenant isolation ([deploy](docs/DEPLOY.md)).
+- **Deployed on free tiers.** A smoke test against the live URL passes **15 of 15 checks**, including retry deduplication, a 409 on conflicting event reuse, a correction that keeps both statement revisions, and tenant isolation. A scheduled GitHub Actions job reruns it against the live URL every day ([deploy](docs/DEPLOY.md)).
 
 ```mermaid
 flowchart LR
