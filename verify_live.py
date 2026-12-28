@@ -153,4 +153,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True)
     parser.add_argument("--timeout", type=float, default=120.0)
     args = parser.parse_args()
-    run(args.base_url.rstrip("/"), args.output, args.timeout)
+    result = run(args.base_url.rstrip("/"), args.output, args.timeout)
+    if not result["all_checks_passed"]:
+        raise SystemExit("smoke test failed: " + ", ".join(k for k, ok in result["checks"].items() if not ok))
