@@ -1,0 +1,45 @@
+name: live smoke
+# Daily bounded smoke test of the free-tier deployment (Render + Neon, synthetic data).
+# Not a load test: one disposable sandbox tenant, about 20 requests. Sandboxes expire after an hour.
+on:
+  schedule:
+    - cron: "41 5 * * *"  # daily 05:41 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: live-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install httpx==0.28.1
+      - name: Smoke test the live API (the free tier may need a minute to wake)
+        run: python verify_live.py --base-url https://meterwork.onrender.com --output "$RUNNER_TEMP/smoke.json" --timeout 90
+      - name: Summary
+        if: always()
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, os, pathlib
+          p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "smoke.json"
+          if not p.exists():
+              print("No result file: the live API did not answer.")
+          else:
+              r = json.loads(p.read_text())
+              passed = sum(r["checks"].values())
+              print(f"**{passed} of {len(r['checks'])} checks passed** against {r['base_url']}")
+              print(f"First request {r['first_request_ms']} ms (may include wake-up), warm health median {r['warm_healthz_ms_median']} ms")
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-smoke-${{ github.run_id }}
+          path: ${{ runner.temp }}/smoke.json
+          if-no-files-found: ignore
+          retention-days: 90
