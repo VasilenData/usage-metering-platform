@@ -18,7 +18,8 @@ Retries, late events and corrections make API usage bills change. Meterwork reco
 - **Found and fixed a quota bug.** A per-process quota let one account double its allowance across two API workers. I moved admission into PostgreSQL, then killed a worker after a confirmed commit and retried through the survivor: **32 checks pass**. A separate 30-second load ran **350 requests across two workers with no HTTP errors, p95 199 ms** ([proof](docs/MULTIWORKER.md)).
 - **A late correction is explained, not hidden.** The previous revision stays; the change is broken down to a **-150-cent invoice change** and a **+1,500 microUSD rounding residual** (14 checks, [details](docs/FINANCE_BRIDGE.md)).
 - **A locked database fails safely.** Locked writes return 503, the old statement survives, and a same-ID retry reconciles exactly once (17 checks over 14 requests, [details](docs/REQUEST_RECOVERY.md)).
-- 237 Python tests and 27 runtime acceptance checks ([runtime security](docs/RUNTIME_SECURITY.md)).
+- **Reconciled against Stripe's invoice engine.** 50 accounts and 73 statement revisions billed in a Stripe sandbox as invoices and native Stripe invoice revisions: **40 match to the cent, 10 differ by exactly 1 cent, 0 unexplained**, and both sides total 910,181 cents. Each 1-cent gap is Stripe rounding every line while Meterwork rounds the statement once; an offline verifier recomputes every cent ([Stripe](docs/STRIPE.md)).
+- 251 Python tests and 27 runtime acceptance checks ([runtime security](docs/RUNTIME_SECURITY.md)).
 - **Deployed on free tiers.** A smoke test against the live URL passes **15 of 15 checks**, including retry deduplication, a 409 on conflicting event reuse, a correction that keeps both statement revisions, and tenant isolation. A scheduled GitHub Actions job reruns it against the live URL every day ([deploy](docs/DEPLOY.md)).
 
 ```mermaid
@@ -52,11 +53,11 @@ python -m starter.client         # send, replay and correct an event, export the
 
 ## Limits
 
-- Synthetic data and seeded activity. Statements are estimates; no payments are collected. No real customers.
+- Synthetic data and seeded activity. Statements are estimates; no payments are collected. No real customers. The Stripe check ran in test mode in a no-account sandbox, so it used invoice quantities, not Billing Meters ([limits](docs/STRIPE.md#limits)).
 - The live API runs on free tiers (Render Free + Neon Free, Frankfurt) with synthetic sandbox data. It sleeps when idle and is not a load-test target. The GitHub Pages site is a read-only snapshot.
 - Capacity is measured on one machine over loopback, not in the cloud. Load shedding protects latency past the ceiling; it does not add capacity.
 - AI-assisted build and review.
 
 More: [full evidence, verify commands and threat checks](docs/DETAILS.md) · [what changes at 100x](docs/SCALING.md) · [contract](docs/CONTRACT.md) · [CI](https://github.com/VasilenData/usage-metering-platform/actions)
 
-**Stack:** Python 3.12, FastAPI, PostgreSQL 17, psycopg_pool, pytest, Hypothesis, Docker Compose, GitHub Actions, Render, Neon.
+**Stack:** Python 3.12, FastAPI, PostgreSQL 17, psycopg_pool, pytest, Hypothesis, Docker Compose, GitHub Actions, Render, Neon, Stripe Billing (test mode).
