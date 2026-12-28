@@ -8,6 +8,8 @@ A per-process quota let one account double its allowance across two API workers.
 
 **Usage → finance:** exported actual restricted-API statement revisions and source histories into a separate USD reconciliation scenario. Exact replay kept all bundle bytes unchanged; a late correction preserved the previous revision and explained both the **-150-cent invoice change** and **+1,500-microUSD rounding residual change**. The local PostgreSQL/HTTP export exercise passed **14 checks**. [View the correction](https://vasilendata.github.io/usage-metering-platform/finance-bridge/) · [Inspect the contract and scope](FINANCE_BRIDGE.md).
 
+**Usage → Stripe (28 December):** the same statements, plus 48 seeded synthetic accounts, billed in a Stripe sandbox (test mode) as invoices and native invoice revisions. **40 of 50 accounts match to the cent; 10 differ by exactly 1 cent because Stripe rounds each line and Meterwork rounds the statement once; 0 unexplained.** Customer A's correction is a Stripe revision from 3,450 to 3,300 cents with the original voided and kept. [Evidence and limits](STRIPE.md).
+
 **A contended database, a recoverable request:** fixed a malformed correction that returned HTTP 500 and bounded previously unbounded runtime SQL paths. Real locked writes, publication and sandbox provisioning now return protected 503s; the old statement survives and a same-ID retry reconciles exactly once. A separate synthetic local exercise passes **17 checks over 14 HTTP requests**. [Inspect the observed failure and recovery](REQUEST_RECOVERY.md).
 
 ## What to inspect
