@@ -1,0 +1,99 @@
+{
+  "generated_at": "2026-12-29T07:42:10.283739+00:00",
+  "python": "3.12.16",
+  "libraries": {
+    "standardwebhooks": "1.4.2",
+    "trustme": "1.2.1",
+    "psycopg": "3.3.9",
+    "fastapi": "0.162.5"
+  },
+  "postgresql": "17.12 (Ubuntu 17.12-1.pgdg22.04+1)",
+  "throughput": {
+    "messages": 300,
+    "dispatchers": 4,
+    "seconds": 3.382,
+    "deliveries_per_second": 88.7,
+    "per_dispatcher_claimed": [
+      70,
+      80,
+      80,
+      70
+    ],
+    "scope": "loopback TLS receiver and local PostgreSQL on one machine; a new TLS connection per message; not a production capacity claim"
+  },
+  "receiver_requests": 316,
+  "receiver_unverified": 0,
+  "checks": [
+    {
+      "name": "Unsafe destinations are refused at registration",
+      "passed": true,
+      "detail": "http, cloud metadata, localhost, private range, non-443 port, credentials in URL: all 422"
+    },
+    {
+      "name": "Three endpoints per sandbox; the secret is shown once",
+      "passed": true,
+      "detail": "The fourth registration is refused; listings show only a 10-character hint"
+    },
+    {
+      "name": "Publishing writes one event per endpoint in the statement's own transaction",
+      "passed": true,
+      "detail": "Outbox rows and the statement share one PostgreSQL transaction id (xmin)"
+    },
+    {
+      "name": "Failed attempts are retried with the same message id until a 2xx",
+      "passed": true,
+      "detail": "HTTP 500, then a redirect (not followed), then 204; every attempt verified by the reference library"
+    },
+    {
+      "name": "A receiver that keeps failing is dead-lettered after 8 attempts",
+      "passed": true,
+      "detail": "Seven retries and one final attempt, each logged with its status"
+    },
+    {
+      "name": "A dead-lettered message can be sent again and keeps its id",
+      "passed": true,
+      "detail": "Manual redelivery through the API; the receiver deduplicates on webhook-id"
+    },
+    {
+      "name": "The built-in inbox stores what arrives and flags forgeries",
+      "passed": true,
+      "detail": "The real delivery verifies with the endpoint secret; a message signed with another key does not"
+    },
+    {
+      "name": "A late event produces a statement.revised event carrying the change",
+      "passed": true,
+      "detail": "Revision 2 changed the amount by 7500 micro-USD; the event says the same"
+    },
+    {
+      "name": "Another account sees and changes nothing",
+      "passed": true,
+      "detail": "Row security scopes every webhook table to the bearer token's account"
+    },
+    {
+      "name": "A crash after sending leads to one more send with the same id, never a lost event",
+      "passed": true,
+      "detail": "At-least-once: the receiver saw the id twice and deduplicates on it"
+    },
+    {
+      "name": "4 concurrent dispatchers send each of 300 messages exactly once",
+      "passed": true,
+      "detail": "SKIP LOCKED leases split the work; no message was sent twice or skipped"
+    },
+    {
+      "name": "Each login can do only its own job",
+      "passed": true,
+      "detail": "The dispatcher login executes two functions and reads no table (secrets included); the API login cannot claim deliveries"
+    }
+  ],
+  "passed": 12,
+  "source_files": {
+    "webhooks.py": "0be4918a0d831f2a974160d5bcd43703c16758915531686619cf447ccef942c1",
+    "webhook_schema.sql": "5380d174896713880587712ceae533c34fed02ecc5acef575b2b5c9f530f48ee",
+    "runtime_schema.sql": "6691d094edcaa16f05a45eb7381008b1c77d574e1ffa189f61784ddb21576be6",
+    "runtime_store.py": "7732ced16b45ddb9c0964e654685bd7abacf9aade4ea515b5c711027a4a8f17d",
+    "store.py": "939990d22bba7d7ee062602aafc90df285800eff74fe7136d49053c757f1d23c",
+    "app.py": "faad60053c6fc81bd0af45edb9c40eaec7e73682e81372327e933f730577c2a7",
+    "bootstrap_runtime.py": "14b76269ab83f9138affc8cbfcb5fc91d80886df65b6d03f7db16a43c9e0bf39",
+    "verify_webhooks.py": "5366a09e9ecb9cb1cb63e92cc24a3babd00a84084f3fb600ca08a74ec667d2f8"
+  }
+}
