@@ -11,10 +11,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from analytics import assigned_variant
@@ -24,23 +25,26 @@ from overload import Admission, InFlightLimit, parse_limit
 from rate_limits import TEMPORARY_DATABASE_ERRORS, DatabaseRateLimits
 from runtime_store import RuntimeStore, open_pool
 from store import Capacity, Conflict
+from webhooks import Dispatcher
 
 logger = logging.getLogger("meter")
 store = None
 limits = DatabaseRateLimits(lambda: store)
 admission = Admission()
+dispatcher = None
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "font-src 'self' https://vasilendata.github.io; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
     ),
 }
 
 
 @asynccontextmanager
 async def lifespan(application):
-    global store
+    global store, dispatcher
     if any(
         os.environ.get(name)
         for name in ("ADMIN_DATABASE_URL", "DATABASE_URL", "TEST_DATABASE_URL", "METER_RUNTIME_PASSWORD")
@@ -54,8 +58,18 @@ async def lifespan(application):
     pool = open_pool(runtime_url, pool_size) if pool_size else None
     try:
         store = RuntimeStore(runtime_url, pool=pool)
+        dispatch_url = os.environ.get("METER_DISPATCH_DATABASE_URL")
+        if dispatch_url:
+            # Its own restricted login: it can claim and finish deliveries and nothing else. The first
+            # connection checks that before the thread starts, so a wrong credential stops startup.
+            dispatcher = Dispatcher(dispatch_url)
+            dispatcher.connect().close()
+            dispatcher.start()
         yield
     finally:
+        if dispatcher is not None:
+            dispatcher.stop()
+            dispatcher = None
         if pool is not None:
             pool.close()
 
@@ -108,6 +122,20 @@ class Assignment(StrictModel):
 
 class StatementRequest(StrictModel):
     month: str = Field(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")
+
+
+class WebhookCreate(StrictModel):
+    url: str | None = Field(default=None, min_length=12, max_length=512)
+    inbox: StrictBool = False
+
+
+ENDPOINT_PATH = PathParam(pattern=r"^we_[0-9a-f]{32}$")
+MESSAGE_PATH = PathParam(pattern=r"^msg_[0-9a-f]{32}$")
+
+
+def wake_dispatcher():
+    if dispatcher is not None:
+        dispatcher.wake()
 
 
 class Scenario(StrictModel):
@@ -261,6 +289,11 @@ async def protections(request: Request, call_next):
 app.add_middleware(InFlightLimit, admission=admission, headers=SECURITY_HEADERS.items())
 
 
+@app.exception_handler(LookupError)
+async def not_found(request, exc):
+    return JSONResponse({"detail": str(exc) or "Not found"}, 404)
+
+
 @app.exception_handler(ValueError)
 async def domain_error(request, exc):
     status = 409 if isinstance(exc, Conflict) else 429 if isinstance(exc, Capacity) else 422
@@ -278,6 +311,13 @@ def health():
 def admission_status():
     # Counters of the worker that answers; not under /api/, so never shed itself.
     return admission.snapshot()
+
+
+@app.get("/internal/webhooks")
+def dispatcher_status():
+    if dispatcher is None:
+        return {"enabled": False}
+    return {"enabled": True, **dispatcher.stats}
 
 
 @app.get("/api/demo")
@@ -363,13 +403,68 @@ def assign(body: Assignment, tenant=Depends(identity), runtime=Depends(request_s
 @app.post("/api/statements")
 def publish(body: StatementRequest, tenant=Depends(identity), runtime=Depends(request_store)):
     month_bounds(body.month)
-    return runtime.publish(tenant["id"], body.month)
+    result = runtime.publish(tenant["id"], body.month)
+    wake_dispatcher()
+    return result
 
 
 @app.get("/api/statements")
 def statements(month: str | None = None, tenant=Depends(identity), runtime=Depends(request_store)):
     rows = runtime.snapshot(tenant["id"])[3]
     return [row for row in rows if month is None or row["month"] == month]
+
+
+@app.post("/api/webhooks", status_code=201)
+def create_webhook(body: WebhookCreate, tenant=Depends(identity), runtime=Depends(request_store)):
+    return runtime.create_endpoint(
+        tenant["id"], url=body.url, inbox=body.inbox, public_url=os.environ.get("METER_PUBLIC_URL")
+    )
+
+
+@app.get("/api/webhooks")
+def list_webhooks(tenant=Depends(identity), runtime=Depends(request_store)):
+    return runtime.list_endpoints(tenant["id"])
+
+
+@app.get("/api/webhooks/deliveries")
+def webhook_deliveries(tenant=Depends(identity), runtime=Depends(request_store)):
+    return runtime.deliveries(tenant["id"])
+
+
+@app.post("/api/webhooks/deliveries/{event_id}/{endpoint_id}/redeliver", status_code=202)
+def redeliver(
+    event_id: str = MESSAGE_PATH,
+    endpoint_id: str = ENDPOINT_PATH,
+    tenant=Depends(identity),
+    runtime=Depends(request_store),
+):
+    result = runtime.redeliver(tenant["id"], event_id, endpoint_id)
+    wake_dispatcher()
+    return result
+
+
+@app.post("/api/webhooks/{endpoint_id}/test", status_code=202)
+def test_webhook(endpoint_id: str = ENDPOINT_PATH, tenant=Depends(identity), runtime=Depends(request_store)):
+    result = runtime.enqueue_test(tenant["id"], endpoint_id)
+    wake_dispatcher()
+    return result
+
+
+@app.get("/api/webhooks/{endpoint_id}/inbox")
+def webhook_inbox(endpoint_id: str = ENDPOINT_PATH, tenant=Depends(identity), runtime=Depends(request_store)):
+    return runtime.inbox(tenant["id"], endpoint_id)
+
+
+@app.post("/api/hooks/inbox/{endpoint_id}", status_code=204)
+async def inbox_receive(request: Request, endpoint_id: str = ENDPOINT_PATH):
+    # A receiver anyone can call, like a real one. The body is already bounded (8 KB) and JSON-checked by the
+    # middleware, and the request counted against the caller's anonymous allowance. Nothing is trusted here:
+    # the account's inbox view checks every stored signature with the endpoint's secret.
+    body = (await request.body()).decode()
+    stored = await run_in_threadpool(store.inbox_receive, endpoint_id, request.headers, body)
+    if not stored:
+        raise HTTPException(404, "Unknown inbox endpoint")
+    return Response(status_code=204)
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="web")
