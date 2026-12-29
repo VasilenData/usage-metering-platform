@@ -29,7 +29,7 @@ from psycopg.conninfo import make_conninfo
 from bootstrap_runtime import configure_runtime
 from runtime_store import RuntimeStore
 from verify_http import usage
-from verify_runtime_restore import fingerprint, fresh_database
+from verify_runtime_restore import LEDGER_TABLES, fingerprint, fresh_database
 from verify_workload import quantile
 
 ROOT = Path(__file__).resolve().parent
@@ -299,9 +299,12 @@ def run(admin_url, phase_seconds):
 
     with fresh_database(admin_url, closed=False) as url, tempfile.TemporaryDirectory() as private:
         report["baseline_counterexample"] = baseline_probe(url)
-        before = fingerprint(url)
+        before = fingerprint(url, LEDGER_TABLES)
         configure_runtime(url, PASSWORD)  # upgrade the actual original schema/data
-        check("Additive migration preserves every ledger/account column", fingerprint(url) == before)
+        check(
+            "Additive migration preserves every ledger/account column",
+            fingerprint(url, LEDGER_TABLES) == before,
+        )
         runtime_url = make_conninfo(url, user="meter_api_runtime", password=PASSWORD)
         runtime = RuntimeStore(runtime_url)
         marker = Path(private) / "committed.txt"
