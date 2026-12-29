@@ -214,7 +214,11 @@ s.publish(os.environ['METER_TEST_TENANT'],'2026-10',before_commit=boundary)
             admin.close()
     with store.admin() as conn:
         results["postgresql"] = conn.execute("SELECT version() AS version").fetchone()["version"]
-    sources = list(Path(".").glob("*.py")) + [Path("schema.sql"), Path("requirements.txt")]
+    sources = list(Path(".").glob("*.py")) + [
+        Path("schema.sql"),
+        Path("webhook_schema.sql"),
+        Path("requirements.txt"),
+    ]
     sources += list(Path("web").glob("*")) + list(Path("tests").glob("test_*"))
     results["source_files"] = {
         path.as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
