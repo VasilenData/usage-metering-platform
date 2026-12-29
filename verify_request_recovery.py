@@ -238,6 +238,7 @@ def run(admin_url):
             "store.py",
             "runtime_schema.sql",
             "schema.sql",
+            "webhook_schema.sql",
             "bootstrap_runtime.py",
             "billing.py",
             "rate_limits.py",
