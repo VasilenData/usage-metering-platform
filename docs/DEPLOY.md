@@ -15,7 +15,9 @@ Smoke test on 2026-12-13 against the live URL: **15 of 15 checks pass** ([smoke-
 
 Redeployed on 2026-12-28 at commit be8b71b, which adds the `/internal/admission` counters (in-flight limit, in flight, shed). The smoke test after that deploy: **15 of 15** ([smoke-2026-12-28.json](live/smoke-2026-12-28.json)).
 
-It checks health, the served site, security headers, the public demo, 401 without a token, sandbox creation, ingest, an exact retry accepted and counted once, 409 on a conflicting reuse of the same event ID, statement publish, a correction, the republish keeping both revisions, and tenant isolation.
+Redeployed on 2026-12-29 at commit 7decae2, which adds [signed webhooks](WEBHOOKS.md). The smoke test now also registers the built-in test inbox and waits for both statement events: **21 of 21** ([smoke-2026-12-29.json](live/smoke-2026-12-29.json)). Both events arrived signed and the revised event's change matched the two amounts.
+
+It checks health, the served site, security headers, the public demo, 401 without a token, sandbox creation, ingest, an exact retry accepted and counted once, 409 on a conflicting reuse of the same event ID, statement publish, a correction, the republish keeping both revisions, and tenant isolation. Since 2026-12-29 it also checks that the webhook dispatcher is on, that a cloud-metadata URL is refused, and that `statement.published` and `statement.revised` reach the test inbox with valid signatures.
 
 **Checked daily.** [live-smoke.yml](../.github/workflows/live-smoke.yml) reruns the same test from GitHub Actions every day at 05:41 UTC (GitHub may start it late) and fails the run if any check fails. First run, 2026-12-28: 15 of 15 ([run](https://github.com/VasilenData/usage-metering-platform/actions/runs/52248675604)). Each run creates one disposable sandbox that expires after an hour, so the daily check does not grow the database.
 
@@ -42,8 +44,26 @@ The timings in that file come from one remote client and include network time. T
    - `METER_RUNTIME_DATABASE_URL`: the restricted `meter_api_runtime` role, `sslmode=require`
    - `METER_DB_POOL_SIZE=3`
    - `METER_MAX_IN_FLIGHT=8`
+   - `METER_DISPATCH_DATABASE_URL`: the `meter_dispatch` login, `sslmode=require` (starts the webhook dispatcher; leave it unset to run without webhooks)
+   - `METER_PUBLIC_URL=https://meterwork.onrender.com` (the address the built-in test inbox is reached at)
 
    The service was created from the public repo URL, so Render does not redeploy on push. After a code change, use Manual Deploy > Deploy latest commit, then rerun the smoke test.
+
+## Upgrading the running deployment
+
+The 2026-12-29 webhook release changed the database, so the order mattered. The running code checks the exact list of database functions when it starts, so old code refuses a new database and new code refuses an old one.
+
+1. Record row counts, then run the access-only upgrade against Neon with the owner URL, the existing runtime password and a new `METER_DISPATCH_PASSWORD`:
+
+   ```sh
+   python -c "from bootstrap_runtime import configure_runtime; configure_runtime(ADMIN_URL, RUNTIME_PASSWORD, DISPATCH_PASSWORD)"
+   ```
+
+   It adds the webhook tables and functions in one transaction and does not seed or rewrite data. Row counts before and after were identical (7 accounts, 11 usage events, 8 statements).
+2. Add the two new variables in Render with **Save only**, then Manual Deploy > Deploy latest commit. Render took under a minute.
+3. Rerun the smoke test.
+
+**A bug this caught before it reached Neon.** The upgrade was rehearsed first on a local PostgreSQL 18.7 (Neon's version) with an owner role copied from Neon's attributes: not a superuser, `CREATEROLE`, `BYPASSRLS`, and allowed to `SET ROLE meter_control` without inheriting its rights. The first upgrade there failed with `must be owner of table admission_windows`. Every test had bootstrapped as a superuser, so none had seen it, and the earlier code had the same flaw. `configure_runtime` now inherits `meter_control` for its own transaction only and restores the owner's grant exactly before commit. [tests/test_managed_owner.py](../tests/test_managed_owner.py) reproduces Neon's owner model and fails without the fix.
 
 ## Limits
 
@@ -51,6 +71,7 @@ The timings in that file come from one remote client and include network time. T
 - **Free usage caps.** If the monthly free hours or build minutes run out, Render suspends the service or pauses builds until the next month. With no card on file, nothing is charged.
 - **Bounded storage.** At most 64 live sandboxes. Each expires after 1 hour and holds at most 500 events ([runtime_schema.sql](../runtime_schema.sql)).
 - **Shared anonymous allowance.** Forwarded headers are ignored because no trusted proxy is configured. Anonymous visitors are counted by the proxy address, so a burst can return 429 sooner. This fails safe.
+- **Webhooks wait while it sleeps.** The dispatcher runs inside the web service, so queued retries go out only once something wakes it ([WEBHOOKS.md](WEBHOOKS.md#limits)).
 - Not a load-test target.
 
 ## Undo
