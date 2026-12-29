@@ -29,6 +29,10 @@ Usage is keyed by tenant, source, and event ID. Corrections append signed deltas
 | `statements` | Tenant statement revision for a billing month | `(tenant_id, id)` primary key; `(tenant_id, month, revision)` unique; `(tenant_id, month, content_sha256)` unique; revision must be positive | PostgreSQL table; full JSONB statement document and content hash; [schema](../schema.sql) |
 | `product_events` | Tenant event ID | `(tenant_id, event_id)` primary key | PostgreSQL event table; JSONB properties; [schema](../schema.sql) |
 | `meter_api.admission_windows` | Active account or anonymous-peer request window | `(kind, identity_hash)` primary key; `kind` constrained; `hits` length constrained | Private PostgreSQL state, accessed by a fixed function; [runtime schema](../runtime_schema.sql) |
+| `webhook_endpoints` | Registered receiver for an account | `(tenant_id, id)` primary key; `id` unique and pattern-checked; `https://` URL of at most 512 characters; `whsec_` secret pattern; tenant FK with cascade | PostgreSQL table under forced RLS; [webhook schema](../webhook_schema.sql) |
+| `webhook_outbox` | Event for one endpoint (a message fans out to each endpoint) | `(tenant_id, event_id, endpoint_id)` primary key; endpoint FK with cascade; status, attempt and payload-size checks | Transactional outbox written in the statement's transaction; partial index on due rows; [webhook schema](../webhook_schema.sql), [WEBHOOKS](WEBHOOKS.md) |
+| `webhook_attempts` | Delivery attempt | `(tenant_id, event_id, endpoint_id, attempt)` primary key; outbox FK with cascade; outcome constrained | Append-only attempt log written by a fixed function; [webhook schema](../webhook_schema.sql) |
+| `webhook_inbox` | Request received by the built-in test inbox | Identity primary key; endpoint FK with cascade; body at most 8 KB; last 50 kept per endpoint | PostgreSQL table under forced RLS; [webhook schema](../webhook_schema.sql) |
 
 The ordinary indexes are `usage_month(tenant_id, occurred_at)` and `product_time(tenant_id, occurred_at)`. No separate unique indexes or `UPDATE`/`DELETE`-blocking triggers are declared in the reviewed schema files.
 
@@ -66,6 +70,7 @@ The HTTP runtime derives tenant identity from the bearer token digest through fi
 | Web UI | HTTP API for interactive sandbox use; exported `web/demo.json` for the public snapshot | Send or inspect demo activity; the hosted Pages view is read-only ([PRODUCT_ANALYTICS](PRODUCT_ANALYTICS.md), [DETAILS](DETAILS.md)) |
 | Finance export | Scoped event and price history plus statement documents | Validate and publish a versioned finance bundle with account mapping, statements, source snapshots, and a manifest ([finance_export.py](../finance_export.py), [FINANCE_BRIDGE](FINANCE_BRIDGE.md)) |
 | Product analytics | Tenant-scoped `product_events` passed to pure `analytics.build_report` | Calculate sessions, ordered funnel, day-one retention, and fixed-horizon experiment metrics ([analytics.py](../analytics.py), [PRODUCT_ANALYTICS](PRODUCT_ANALYTICS.md)) |
+| Webhook dispatcher | Due `webhook_outbox` rows with endpoint URL and secret, only through `claim_deliveries` and `finish_delivery` as the `meter_dispatch` login | Sign and send `statement.published` and `statement.revised` events, retry with backoff, dead-letter after 8 attempts ([webhooks.py](../webhooks.py), [WEBHOOKS](WEBHOOKS.md)) |
 
 ## Limits
 
