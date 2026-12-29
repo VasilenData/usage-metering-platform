@@ -26,6 +26,7 @@ function setBusy(value) {
     $('send-usage').disabled = snapshotMode || !client.token;
     $('replay-usage').disabled = !client.lastUsage;
     $('issue-statement').disabled = snapshotMode || !client.token;
+    ['webhook-inbox', 'webhook-add', 'webhook-refresh'].forEach(id => { $(id).disabled = snapshotMode || !client.token; });
     $('export').disabled = !overview;
     if (snapshotMode) document.querySelectorAll('[data-scenario], #start-sandbox, #connect-token, #replay-usage').forEach(button => { button.disabled = true; });
   }
@@ -155,7 +156,7 @@ async function ensureSandbox() {
   if (client.token) return;
   const sandbox = await client.request('/api/sandbox', { method: 'POST' });
   client = new MeterworkClient(sandbox.token);
-  text('sandbox-state', 'ACTIVE'); text('sandbox-detail', `Isolated demo workspace. Expires ${readableDate(sandbox.expires_at)} UTC. Your browser interactions are recorded as demo onboarding events.`);
+  text('sandbox-state', 'ACTIVE'); text('webhook-state', 'NO ENDPOINT'); text('sandbox-detail', `Isolated demo workspace. Expires ${readableDate(sandbox.expires_at)} UTC. Your browser interactions are recorded as demo onboarding events.`);
 }
 
 async function renderOnboarding() {
@@ -192,8 +193,90 @@ function showChecks(checks, scenario) {
   result.append(list);
 }
 
+const shortUrl = value => { try { const url = new URL(value); return url.host + (url.pathname.length > 24 ? `${url.pathname.slice(0, 22)}…` : url.pathname); } catch { return value; } };
+let webhookTimer;
+
+function resetWebhooks() {
+  clearTimeout(webhookTimer);
+  $('webhook-secret').hidden = true;
+  text('webhook-state', snapshotMode ? 'LIVE API ONLY' : client.token ? 'NO ENDPOINT' : 'START A SANDBOX FIRST');
+  $('webhook-endpoints').replaceChildren(); $('webhook-deliveries').replaceChildren();
+  emptyRow($('webhook-endpoints'), 5, 'No endpoints yet.'); emptyRow($('webhook-deliveries'), 5, 'Nothing sent yet.');
+  $('webhook-inbox-list').replaceChildren(node('li', 'Create a test inbox, then generate a statement.', 'caption'));
+}
+
+function rowButton(label, data) {
+  const button = node('button', label, 'button subtle row-action'); button.type = 'button';
+  Object.entries(data).forEach(([key, value]) => { button.dataset[key] = value; });
+  return button;
+}
+
+function renderWebhooks(endpoints, deliveries, inbox) {
+  text('webhook-state', endpoints.length ? `${endpoints.length} OF 3 ENDPOINTS` : 'NO ENDPOINT');
+  const endpointRows = $('webhook-endpoints'); endpointRows.replaceChildren();
+  if (!endpoints.length) emptyRow(endpointRows, 5, 'No endpoints yet.');
+  endpoints.forEach(endpoint => {
+    const row = node('tr'), name = node('td'); name.append(node('strong', endpoint.inbox ? 'Built-in test inbox' : shortUrl(endpoint.url)), node('small', `${endpoint.id} · secret ${endpoint.secret_hint}`, 'mono'));
+    const actions = node('td'); actions.append(rowButton('Send test', { webhookTest: endpoint.id }));
+    row.append(name, node('td', number(endpoint.delivered), 'numeric'), node('td', number(endpoint.pending), 'numeric'), node('td', number(endpoint.dead), 'numeric'), actions);
+    endpointRows.append(row);
+  });
+  const deliveryRows = $('webhook-deliveries'); deliveryRows.replaceChildren();
+  if (!deliveries.length) emptyRow(deliveryRows, 5, 'Nothing sent yet.');
+  deliveries.slice(0, 12).forEach(item => {
+    const row = node('tr'), name = node('td'); name.append(node('strong', item.event_type), node('small', item.event_id, 'mono'));
+    const status = node('td'); status.append(node('span', item.status.toUpperCase(), item.status === 'delivered' ? 'tag' : item.status === 'dead' ? 'tag warning' : 'tag neutral'));
+    const result = item.last_status ? `HTTP ${item.last_status}` : item.last_error || (item.status === 'pending' ? 'Queued' : '—');
+    const actions = node('td'); if (item.status !== 'pending') actions.append(rowButton('Send again', { webhookEvent: item.event_id, webhookEndpoint: item.endpoint_id }));
+    row.append(name, status, node('td', `${item.attempts} / ${item.attempt_limit}`, 'numeric'), node('td', result), actions);
+    deliveryRows.append(row);
+  });
+  const list = $('webhook-inbox-list'); list.replaceChildren();
+  if (!inbox) { list.append(node('li', 'Create a test inbox, then generate a statement.', 'caption')); return; }
+  if (!inbox.length) { list.append(node('li', 'Inbox ready. Generate a statement above and the signed event lands here.', 'caption')); return; }
+  const shown = inbox.slice(0, 8);
+  shown.forEach((message, index) => {
+    const item = node('li'), data = message.body?.data || {};
+    const repeat = message.webhook_id && shown.slice(index + 1).some(older => older.webhook_id === message.webhook_id);
+    const summary = data.amount_microusd != null ? `${data.month} · revision ${data.revision} · ${money(data.amount_microusd)}${data.change_microusd != null ? ` (${data.change_microusd >= 0 ? '+' : ''}${money(data.change_microusd)})` : ''}` : (data.message || 'Test event');
+    item.append(node('strong', message.body?.type || 'Unreadable body'), node('small', `${readableDate(message.received_at)} UTC · ${message.webhook_id || 'no id'}`, 'mono'), node('small', summary));
+    item.append(node('div', message.signature_valid ? '✓ Signature valid for this endpoint’s secret' : `✕ Rejected: ${message.rejection}`, `verdict ${message.signature_valid ? 'check-pass' : 'check-fail'}`));
+    if (repeat) item.append(node('small', 'Same webhook-id as an earlier delivery: a receiver drops this copy.', 'repeat'));
+    list.append(item);
+  });
+}
+
+async function loadWebhooks() {
+  if (snapshotMode || !client.token) { resetWebhooks(); return []; }
+  const [endpoints, deliveries] = await Promise.all([client.request('/api/webhooks'), client.request('/api/webhooks/deliveries')]);
+  const inboxEndpoint = endpoints.find(endpoint => endpoint.inbox);
+  const inbox = inboxEndpoint ? await client.request(`/api/webhooks/${inboxEndpoint.id}/inbox`) : null;
+  renderWebhooks(endpoints, deliveries, inbox);
+  return deliveries;
+}
+
+async function watchWebhooks(seconds = 30) {
+  // Poll briefly while deliveries are pending; stays well inside the per-account request allowance.
+  clearTimeout(webhookTimer);
+  const until = Date.now() + seconds * 1000;
+  const tick = async () => {
+    try {
+      const deliveries = await loadWebhooks();
+      if (deliveries.some(item => item.status === 'pending') && Date.now() < until) webhookTimer = setTimeout(tick, 2500);
+    } catch { /* Refresh retries; the panel keeps the last good view. */ }
+  };
+  await tick();
+}
+
+function showSecret(endpoint) {
+  const box = $('webhook-secret'); box.replaceChildren();
+  box.append(node('strong', endpoint.inbox ? 'Test inbox ready. ' : 'Endpoint added. '), document.createTextNode('Signing secret, shown once: '), node('span', endpoint.secret, 'mono'));
+  box.hidden = false;
+}
+
 function resetWorkspaceEvidence() {
   lastChecks = [];
+  resetWebhooks();
   $('scenario-result').replaceChildren(node('span', 'CHECK OUTPUT', 'small-label'), node('p', 'Choose a scenario to inspect an actual execution in a fresh workspace.', 'body-copy'));
   $('onboarding-guidance').hidden = true;
   text('send-usage', 'Send usage ↗');
@@ -215,13 +298,34 @@ $('connect-token').addEventListener('click', () => action(async () => {
   const token = $('api-token').value.trim();
   if (!token) throw new Error('Enter a workspace token.');
   const candidate = new MeterworkClient(token), data = await candidate.request('/api/overview');
-  client = candidate; resetWorkspaceEvidence(); $('api-token').value = ''; render(data); text('sandbox-state', 'CONNECTED');
+  client = candidate; resetWorkspaceEvidence(); $('api-token').value = ''; render(data); text('sandbox-state', 'CONNECTED'); watchWebhooks();
   text('sandbox-detail', 'Connected using a bearer token. Tenant identity is resolved by the server.'); toast('Workspace connected.');
 }));
 $('issue-statement').addEventListener('click', () => action(async () => {
   const month = $('statement-month').value; if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('Choose a statement month.');
   await client.request('/api/statements', { method: 'POST', body: { month } }); await refresh(); toast('Statement generated. Inspect its revision and fingerprint below.');
+  watchWebhooks();
 }));
+$('webhook-inbox').addEventListener('click', () => action(async () => {
+  const endpoint = await client.request('/api/webhooks', { method: 'POST', body: { inbox: true } });
+  showSecret(endpoint); await watchWebhooks();
+}));
+$('webhook-add').addEventListener('click', () => action(async () => {
+  const url = $('webhook-url').value.trim();
+  if (!url.startsWith('https://')) throw new Error('Use an https:// URL. Private and loopback addresses are refused.');
+  const endpoint = await client.request('/api/webhooks', { method: 'POST', body: { url } });
+  $('webhook-url').value = ''; showSecret(endpoint); await watchWebhooks();
+}));
+$('webhook-refresh').addEventListener('click', () => action(() => watchWebhooks()));
+$('webhooks').addEventListener('click', event => {
+  const button = event.target.closest('button[data-webhook-test], button[data-webhook-event]');
+  if (!button) return;
+  action(async () => {
+    if (button.dataset.webhookTest) await client.request(`/api/webhooks/${button.dataset.webhookTest}/test`, { method: 'POST' });
+    else await client.request(`/api/webhooks/deliveries/${button.dataset.webhookEvent}/${button.dataset.webhookEndpoint}/redeliver`, { method: 'POST' });
+    toast('Queued. The dispatcher picks it up within seconds.'); await watchWebhooks();
+  });
+});
 document.querySelectorAll('[data-scenario]').forEach(button => button.addEventListener('click', () => action(async () => {
   const scenario = button.dataset.scenario;
   const result = await client.request('/api/demo/run', { method: 'POST', body: { scenario } });
@@ -258,5 +362,8 @@ if (snapshotMode) {
   $('scenario-result').replaceChildren(node('span', 'EXECUTABLE EVIDENCE', 'small-label'), node('p', 'Review the integration tests and run the controlled exercises from the repository. No interactive check has been run from this read-only page.', 'body-copy'));
   const evidenceLink = node('a', 'Inspect the PostgreSQL acceptance tests ↗', 'text-link'); evidenceLink.href = `${repository}/blob/main/tests/test_postgres.py`; evidenceLink.target = '_blank'; evidenceLink.rel = 'noopener'; $('scenario-result').append(evidenceLink);
   document.querySelector('footer p').textContent = 'Read-only snapshot · synthetic data · estimated statements';
+  document.querySelector('.webhook-actions').hidden = true; $('webhook-refresh').hidden = true;
+  document.querySelector('#webhooks > .body-copy').textContent = 'Signed statement webhooks need the live API. Run it locally or try the live demo on meterwork.onrender.com.';
 }
+resetWebhooks();
 action(refresh);
