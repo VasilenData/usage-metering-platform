@@ -9,7 +9,7 @@ from demo import seed
 from store import Store
 
 
-def configure_runtime(admin_url, runtime_password):
+def configure_runtime(admin_url, runtime_password, dispatch_password=None):
     """Reapply reviewed access without initializing, seeding or rewriting data.
 
     Used while a restored database is closed to application connections. Roles
@@ -18,10 +18,14 @@ def configure_runtime(admin_url, runtime_password):
     """
     if not isinstance(runtime_password, str) or len(runtime_password) < 24:
         raise ValueError("Use a runtime password of at least 24 characters")
+    if dispatch_password is not None and (
+        not isinstance(dispatch_password, str) or len(dispatch_password) < 24
+    ):
+        raise ValueError("Use a dispatcher password of at least 24 characters")
     store = Store(admin_url, initialize=False)
     with store.admin() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(87326003)")
-        for role, login in (("meter_control", False), ("meter_api_runtime", True)):
+        for role, login in (("meter_control", False), ("meter_api_runtime", True), ("meter_dispatch", True)):
             if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone():
                 conn.execute(
                     sql.SQL(
@@ -48,18 +52,29 @@ def configure_runtime(admin_url, runtime_password):
         conn.execute(
             sql.SQL("ALTER ROLE meter_api_runtime PASSWORD {}").format(sql.Literal(runtime_password))
         )
+        # The webhook dispatcher logs in separately; without a password it cannot log in at all.
+        if dispatch_password is not None:
+            conn.execute(
+                sql.SQL("ALTER ROLE meter_dispatch PASSWORD {}").format(sql.Literal(dispatch_password))
+            )
+        # Additive and idempotent: an existing or restored database gains the webhook tables here.
+        conn.execute(Path(__file__).with_name("webhook_schema.sql").read_text(encoding="utf-8"))
         conn.execute(Path(__file__).with_name("runtime_schema.sql").read_text(encoding="utf-8"))
     return store
 
 
-def bootstrap(admin_url, runtime_password):
+def bootstrap(admin_url, runtime_password, dispatch_password=None):
     if not isinstance(runtime_password, str) or len(runtime_password) < 24:
         raise ValueError("Use a runtime password of at least 24 characters")
     store = Store(admin_url)
     seed(store)
-    return configure_runtime(admin_url, runtime_password)
+    return configure_runtime(admin_url, runtime_password, dispatch_password)
 
 
 if __name__ == "__main__":
-    bootstrap(os.environ["ADMIN_DATABASE_URL"], os.environ["METER_RUNTIME_PASSWORD"])
+    bootstrap(
+        os.environ["ADMIN_DATABASE_URL"],
+        os.environ["METER_RUNTIME_PASSWORD"],
+        os.environ.get("METER_DISPATCH_PASSWORD"),
+    )
     print("Administrative bootstrap completed; no credential values emitted")
