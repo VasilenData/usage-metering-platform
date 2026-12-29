@@ -14,7 +14,10 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+import webhooks
 from billing import canonical, digest, rate, timestamp
+
+WEBHOOK_TABLES = ("webhook_endpoints", "webhook_outbox", "webhook_attempts", "webhook_inbox")
 
 
 class Conflict(ValueError):
@@ -46,8 +49,9 @@ class Store:
                 )
             conn.execute(sql.SQL("ALTER ROLE meter_runtime PASSWORD {}").format(sql.Literal(password)))
             conn.execute(Path(__file__).with_name("schema.sql").read_text())
+            conn.execute(Path(__file__).with_name("webhook_schema.sql").read_text())
             conn.execute("GRANT USAGE ON SCHEMA public TO meter_runtime")
-            for table in ("usage_events", "prices", "statements", "product_events"):
+            for table in ("usage_events", "prices", "statements", "product_events", *WEBHOOK_TABLES):
                 identifier = sql.Identifier(table)
                 conn.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(identifier))
                 conn.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(identifier))
@@ -297,6 +301,8 @@ class Store:
                 "INSERT INTO statements(tenant_id,id,month,revision,document,content_sha256) VALUES(%s,%s,%s,%s,%s,%s)",
                 (tenant_id, result["id"], month, revision, Jsonb(result), result["content_sha256"]),
             )
+            # Same transaction as the statement: both commit, or neither does.
+            webhooks.statement_event(conn, tenant_id, result)
             if before_commit:
                 before_commit(conn, result)
             return result
