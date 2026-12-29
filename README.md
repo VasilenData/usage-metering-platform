@@ -14,13 +14,14 @@ Retries, late events and corrections make API usage bills change. Meterwork reco
 
 ## Result
 
+- **Tells your system when a bill changes.** Publishing or revising a statement sends a signed webhook (the open [Standard Webhooks](https://www.standardwebhooks.com/) format), written in the same database transaction as the statement. Failed sends retry for about 3.7 hours, then wait in a dead-letter state until resent. Against a real TLS receiver that checks every request with the reference library: **12 of 12 checks**, and 4 dispatchers sent 300 messages each exactly once. Try it live with the built-in test inbox ([webhooks](docs/WEBHOOKS.md)).
 - **Found the throughput ceiling and lifted it 2.7x.** A stepped load test capped out at **120 requests/s**. More cores and no-flush commits did not move it: the API opened about 3 new database connections per request. Reusing connections raised the ceiling to **320 requests/s** in both runs, p95 under 20 ms. Past the ceiling the API now turns extra requests away with a fast 503: at 480 requests/s, p95 **44 ms instead of about 2 s** ([capacity](docs/CAPACITY.md)).
 - **Found and fixed a quota bug.** A per-process quota let one account double its allowance across two API workers. I moved admission into PostgreSQL, then killed a worker after a confirmed commit and retried through the survivor: **32 checks pass**. A separate 30-second load ran **350 requests across two workers with no HTTP errors, p95 199 ms** ([proof](docs/MULTIWORKER.md)).
 - **A late correction is explained, not hidden.** The previous revision stays; the change is broken down to a **-150-cent invoice change** and a **+1,500 microUSD rounding residual** (14 checks, [details](docs/FINANCE_BRIDGE.md)).
 - **A locked database fails safely.** Locked writes return 503, the old statement survives, and a same-ID retry reconciles exactly once (17 checks over 14 requests, [details](docs/REQUEST_RECOVERY.md)).
 - **Reconciled against Stripe's invoice engine.** 50 accounts and 73 statement revisions billed in a Stripe sandbox as invoices and native Stripe invoice revisions: **40 match to the cent, 10 differ by exactly 1 cent, 0 unexplained**, and both sides total 910,181 cents. Each 1-cent gap is Stripe rounding every line while Meterwork rounds the statement once; an offline verifier recomputes every cent ([Stripe](docs/STRIPE.md)).
-- 251 Python tests and 27 runtime acceptance checks ([runtime security](docs/RUNTIME_SECURITY.md)).
-- **Deployed on free tiers.** A smoke test against the live URL passes **15 of 15 checks**, including retry deduplication, a 409 on conflicting event reuse, a correction that keeps both statement revisions, and tenant isolation. A scheduled GitHub Actions job reruns it against the live URL every day ([deploy](docs/DEPLOY.md)).
+- 305 Python tests and 27 runtime acceptance checks ([runtime security](docs/RUNTIME_SECURITY.md)).
+- **Deployed on free tiers.** A smoke test against the live URL passes **21 of 21 checks**, including retry deduplication, a 409 on conflicting event reuse, a correction that keeps both statement revisions, tenant isolation, and signed webhooks for both revisions. A scheduled GitHub Actions job reruns it against the live URL every day ([deploy](docs/DEPLOY.md)).
 
 ```mermaid
 flowchart LR
@@ -30,6 +31,9 @@ flowchart LR
   LEDGER --> RATE[Effective-dated integer rating]
   RATE --> STMT[Immutable statement revisions]
   STMT --> UI
+  STMT --> OUTBOX[Webhook outbox, same transaction]
+  OUTBOX --> DISPATCH[Dispatcher, two-function login]
+  DISPATCH --> HOOK[Your HTTPS endpoint]
 ```
 
 **Data model:** grain, keys, history strategy and consumers for every table are in [docs/DATA_MODEL.md](docs/DATA_MODEL.md).
@@ -47,7 +51,7 @@ python -m starter.client         # send, replay and correct an event, export the
 
 ## Decisions
 
-1. **The database commit is the acknowledgement; no message broker.** The workload fits one transactional database, and a broker would add a second place where an event can be lost or duplicated.
+1. **The database commit is the acknowledgement; no message broker.** The workload fits one transactional database, and a broker would add a second place where an event can be lost or duplicated. Webhooks follow the same rule: the outbox row commits with the statement, and `FOR UPDATE SKIP LOCKED` leases let several dispatchers share the work.
 2. **Two clocks, immutable revisions.** Prices carry a business-effective date and a recorded time, so a backdated price creates a new statement revision instead of rewriting the old one.
 3. **Tenant isolation in the database.** Row-level security is driven by the bearer token, and the API runs as a restricted role, so a forged tenant ID in a request cannot read another account.
 
@@ -60,4 +64,4 @@ python -m starter.client         # send, replay and correct an event, export the
 
 More: [full evidence, verify commands and threat checks](docs/DETAILS.md) · [what changes at 100x](docs/SCALING.md) · [contract](docs/CONTRACT.md) · [CI](https://github.com/VasilenData/usage-metering-platform/actions)
 
-**Stack:** Python 3.12, FastAPI, PostgreSQL 17, psycopg_pool, pytest, Hypothesis, Docker Compose, GitHub Actions, Render, Neon, Stripe Billing (test mode).
+**Stack:** Python 3.12, FastAPI, PostgreSQL 17 and 18, psycopg_pool, pytest, Hypothesis, Standard Webhooks, Docker Compose, GitHub Actions, Render, Neon, Stripe Billing (test mode).
