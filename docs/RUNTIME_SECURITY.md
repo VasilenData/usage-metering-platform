@@ -18,6 +18,8 @@ Meterwork's HTTP process should acknowledge usage and publish statements without
 
 These are synthetic GitHub-hosted Linux/PostgreSQL 17 exercises with one Uvicorn process at a time. They demonstrate the stated boundaries, not internet traffic, a capacity benchmark or an independent human security review.
 
+**Update, 29 December 2026:** [signed webhooks](WEBHOOKS.md) add a dedicated dispatcher login. The runtime now executes eight fixed functions (the six above plus `redeliver` and `inbox_store`), and a new `meter_dispatch` login executes exactly two, `claim_deliveries` and `finish_delivery`, with no table access. All ten are owned by `meter_control` with a fixed `pg_catalog` search path. `verify_runtime.py` and `verify_runtime_restore.py` check the larger set; the app verifies the dispatch login before it starts the dispatcher and refuses to start it otherwise.
+
 ## Credential boundary
 
 | Identity / component | Allowed responsibility | Excluded from HTTP |
