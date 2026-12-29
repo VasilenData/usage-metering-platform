@@ -68,6 +68,8 @@ jobs:
         run: python verify_finance_export.py --output local-evidence/finance-export-ci
       - name: Observe bounded database contention and exact HTTP retry recovery
         run: python verify_request_recovery.py --output local-evidence/request-recovery-ci.json
+      - name: Deliver signed webhooks to a real TLS receiver
+        run: python verify_webhooks.py --output local-evidence/webhooks-ci.json
       - name: Fetch source for earlier HTTP evidence
         uses: actions/checkout@v4
         with:
@@ -93,6 +95,11 @@ jobs:
         with:
           ref: 1b667beb2603b24b0ac6412fb087312d74ddcc51
           path: nov15-evidence-source
+      - name: Fetch source for the December 29 webhook evidence
+        uses: actions/checkout@v4
+        with:
+          ref: 618b923ab98aa52d12c7d5cd83d0578598a544b9
+          path: webhooks-evidence-source
       - name: Verify fresh and historical evidence against their own source
         run: |
           python - <<'PY'
@@ -117,6 +124,8 @@ jobs:
               ('docs/request-recovery-2026-11-15.json', Path('nov15-evidence-source')),
               ('local-evidence/finance-export-ci/report.json', Path('.')),
               ('web/finance-bridge/report.json', Path('published-evidence-source')),
+              ('local-evidence/webhooks-ci.json', Path('.')),
+              ('docs/webhooks-2026-12-29.json', Path('webhooks-evidence-source')),
           ]:
               report = json.loads(Path(filename).read_text())
               assert report['checks'] and all(row['passed'] for row in report['checks'])
@@ -145,6 +154,7 @@ jobs:
             local-evidence/runtime-restore-ci.json
             local-evidence/multiworker-ci.json
             local-evidence/request-recovery-ci.json
+            local-evidence/webhooks-ci.json
             local-evidence/finance-export-ci/
             local-evidence/starter.json
   compose-first-use:
