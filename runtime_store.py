@@ -1,13 +1,20 @@
 """Credential-separated request path with token-derived PostgreSQL row scope."""
 
 import hashlib
+import json
+import re
 import secrets
 from contextlib import contextmanager
 
 import psycopg
 from psycopg.rows import dict_row
 
-from store import Capacity, Store
+import webhooks
+from store import WEBHOOK_TABLES, Capacity, Store
+
+LEDGER_TABLES = ("usage_events", "prices", "statements", "product_events")
+ENDPOINT_ID = re.compile(r"^we_[0-9a-f]{32}$")
+MESSAGE_ID = re.compile(r"^msg_[0-9a-f]{32}$")
 
 # Applied at connection startup so every path, pooled or not, has the same budget.
 CONNECTION_SETTINGS = {
@@ -78,7 +85,7 @@ class RuntimeStore(Store):
                     "SELECT has_table_privilege(current_user,'public.tenants','DELETE,TRUNCATE,TRIGGER') AS unsafe"
                 ).fetchone()["unsafe"]:
                     raise ValueError("HTTP runtime must not modify the account registry")
-                for relation in ("usage_events", "prices", "statements", "product_events"):
+                for relation in ("usage_events", "prices", "statements", "product_events", *WEBHOOK_TABLES):
                     if conn.execute(
                         "SELECT has_table_privilege(current_user,%s,'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') "
                         "OR has_any_column_privilege(current_user,%s,'UPDATE,REFERENCES') AS unsafe",
@@ -99,6 +106,8 @@ class RuntimeStore(Store):
                     ("demo_metadata", ""),
                     ("create_sandbox", "25"),
                     ("count_duplicate", ""),
+                    ("redeliver", "25 25"),
+                    ("inbox_store", "25 25 25 25 25"),
                 }
                 if {(f["proname"], f["arguments"]) for f in functions} != expected or any(
                     not f["prosecdef"]
@@ -116,9 +125,11 @@ class RuntimeStore(Store):
                 ).fetchone()["unsafe"]:
                     raise ValueError("HTTP runtime must not access admission state directly")
                 enforced = conn.execute(
-                    "SELECT count(*) AS n FROM pg_class WHERE oid IN ('public.usage_events'::regclass,'public.prices'::regclass,'public.statements'::regclass,'public.product_events'::regclass) AND relrowsecurity AND relforcerowsecurity"
+                    "SELECT count(*) AS n FROM pg_class WHERE relnamespace='public'::regnamespace AND relname = ANY(%s) "
+                    "AND relrowsecurity AND relforcerowsecurity",
+                    (list(LEDGER_TABLES + WEBHOOK_TABLES),),
                 ).fetchone()["n"]
-                if enforced != 4:
+                if enforced != len(LEDGER_TABLES + WEBHOOK_TABLES):
                     raise ValueError("HTTP runtime requires enforced row security on all ledger relations")
                 if not conn.execute("SELECT * FROM meter_api.demo_metadata()").fetchone():
                     raise ValueError("Run the explicit administrative bootstrap before starting HTTP")
@@ -197,3 +208,138 @@ class RuntimeStore(Store):
     def _duplicate(self, tenant_id):
         with self.tenant(tenant_id) as conn:
             conn.execute("SELECT meter_api.count_duplicate()")
+
+    # --- Signed webhooks ------------------------------------------------------------------------------------
+    # Reads go through row security; inserts are limited to the caller's account by policy; every other change
+    # goes through a reviewed definer function. Delivery itself happens in the separate dispatcher login.
+
+    def create_endpoint(self, tenant_id, *, url=None, inbox=False, public_url=None):
+        endpoint_id = webhooks.new_endpoint_id()
+        if inbox:
+            if not public_url:
+                raise ValueError("The built-in test inbox is not configured on this server")
+            url = f"{public_url.rstrip('/')}/api/hooks/inbox/{endpoint_id}"
+        elif url is None:
+            raise ValueError("Give an https URL, or ask for the built-in test inbox")
+        webhooks.check_url(url)
+        secret = webhooks.new_secret()
+        with self.tenant(tenant_id) as conn:
+            if (
+                conn.execute("SELECT count(*) AS n FROM webhook_endpoints").fetchone()["n"]
+                >= webhooks.MAX_ENDPOINTS
+            ):
+                raise ValueError(f"A sandbox can register at most {webhooks.MAX_ENDPOINTS} webhook endpoints")
+            row = conn.execute(
+                "INSERT INTO webhook_endpoints(tenant_id,id,url,secret,inbox) VALUES(%s,%s,%s,%s,%s) "
+                "RETURNING id,url,inbox,created_at",
+                (tenant_id, endpoint_id, url, secret, bool(inbox)),
+            ).fetchone()
+        # The secret is returned once, at creation, like most providers do.
+        return {**row, "secret": secret}
+
+    def list_endpoints(self, tenant_id):
+        with self.tenant(tenant_id) as conn:
+            return conn.execute(
+                "SELECT e.id,e.url,e.inbox,e.created_at,left(e.secret,10)||'...' AS secret_hint,"
+                "count(o.*) FILTER (WHERE o.status='pending') AS pending,"
+                "count(o.*) FILTER (WHERE o.status='delivered') AS delivered,"
+                "count(o.*) FILTER (WHERE o.status='dead') AS dead "
+                "FROM webhook_endpoints e LEFT JOIN webhook_outbox o ON o.tenant_id=e.tenant_id AND o.endpoint_id=e.id "
+                "GROUP BY e.tenant_id,e.id ORDER BY e.created_at"
+            ).fetchall()
+
+    def enqueue_test(self, tenant_id, endpoint_id):
+        if not ENDPOINT_ID.match(endpoint_id or ""):
+            raise LookupError("Unknown webhook endpoint")
+        with self.tenant(tenant_id) as conn:
+            if not conn.execute("SELECT 1 FROM webhook_endpoints WHERE id=%s", (endpoint_id,)).fetchone():
+                raise LookupError("Unknown webhook endpoint")
+            data = {"message": "Test event from Meterwork. Verify the signature, then return any 2xx status."}
+            return {
+                "event_id": webhooks.enqueue(conn, tenant_id, "webhook.test", data, endpoint_id=endpoint_id)
+            }
+
+    def deliveries(self, tenant_id, *, limit=50):
+        with self.tenant(tenant_id) as conn:
+            return conn.execute(
+                "SELECT o.event_id,o.endpoint_id,o.event_type,o.status,o.attempts,o.attempt_limit,o.created_at,"
+                "o.next_attempt_at,o.delivered_at,o.last_status,o.last_error,o.payload,"
+                "coalesce((SELECT json_agg(json_build_object('attempt',a.attempt,'started_at',a.started_at,"
+                "'duration_ms',a.duration_ms,'http_status',a.http_status,'error',a.error,'outcome',a.outcome) "
+                "ORDER BY a.attempt) FROM webhook_attempts a WHERE a.tenant_id=o.tenant_id AND a.event_id=o.event_id "
+                "AND a.endpoint_id=o.endpoint_id),'[]'::json) AS attempt_log "
+                "FROM webhook_outbox o ORDER BY o.created_at DESC, o.event_id LIMIT %s",
+                (max(1, min(int(limit), 100)),),
+            ).fetchall()
+
+    def redeliver(self, tenant_id, event_id, endpoint_id):
+        if not MESSAGE_ID.match(event_id or "") or not ENDPOINT_ID.match(endpoint_id or ""):
+            raise LookupError("Unknown delivery")
+        with self.tenant(tenant_id) as conn:
+            if not conn.execute(
+                "SELECT 1 FROM webhook_outbox WHERE event_id=%s AND endpoint_id=%s", (event_id, endpoint_id)
+            ).fetchone():
+                raise LookupError("Unknown delivery")
+            if not conn.execute(
+                "SELECT meter_api.redeliver(%s,%s) AS ok", (event_id, endpoint_id)
+            ).fetchone()["ok"]:
+                raise ValueError(
+                    "Only delivered or dead-lettered messages can be sent again, up to 64 attempts"
+                )
+        return {"event_id": event_id, "endpoint_id": endpoint_id, "status": "pending"}
+
+    def inbox(self, tenant_id, endpoint_id):
+        """Messages the built-in test inbox received, each checked against the endpoint's secret."""
+        if not ENDPOINT_ID.match(endpoint_id or ""):
+            raise LookupError("Unknown webhook endpoint")
+        with self.tenant(tenant_id) as conn:
+            endpoint = conn.execute(
+                "SELECT secret,inbox FROM webhook_endpoints WHERE id=%s", (endpoint_id,)
+            ).fetchone()
+            if not endpoint or not endpoint["inbox"]:
+                raise LookupError("Unknown inbox endpoint")
+            rows = conn.execute(
+                "SELECT id,received_at,webhook_id,webhook_timestamp,webhook_signature,body FROM webhook_inbox "
+                "WHERE endpoint_id=%s ORDER BY id DESC LIMIT 50",
+                (endpoint_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            headers = {
+                "webhook-id": row["webhook_id"] or "",
+                "webhook-timestamp": row["webhook_timestamp"] or "",
+                "webhook-signature": row["webhook_signature"] or "",
+            }
+            try:
+                # Freshness is judged at arrival time, so an old message still shows as authentic later.
+                webhooks.verify(endpoint["secret"], headers, row["body"], now=row["received_at"].timestamp())
+                verdict, reason = True, None
+            except (webhooks.InvalidSignature, ValueError) as error:
+                verdict, reason = False, str(error)
+            try:
+                body = json.loads(row["body"])
+            except ValueError:
+                body = row["body"]
+            result.append(
+                {
+                    "received_at": row["received_at"],
+                    "webhook_id": row["webhook_id"],
+                    "signature_valid": verdict,
+                    "rejection": reason,
+                    "body": body,
+                }
+            )
+        return result
+
+    def inbox_receive(self, endpoint_id, headers, body):
+        """Unauthenticated receiver for the built-in test inbox. Returns False for an unknown endpoint."""
+        if not ENDPOINT_ID.match(endpoint_id or ""):
+            return False
+        values = [headers.get(name) for name in ("webhook-id", "webhook-timestamp", "webhook-signature")]
+        limits = (128, 32, 1024)
+        if any(value is not None and len(value) > limit for value, limit in zip(values, limits, strict=True)):
+            raise ValueError("Webhook headers exceed their size limits")
+        with self.connection() as conn:
+            return conn.execute(
+                "SELECT meter_api.inbox_store(%s,%s,%s,%s,%s) AS stored", (endpoint_id, *values, body)
+            ).fetchone()["stored"]
