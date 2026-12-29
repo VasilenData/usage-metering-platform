@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-29T07:42:10.283739+00:00",
+  "generated_at": "2026-12-29T07:59:01.482192+00:00",
   "python": "3.12.16",
   "libraries": {
     "standardwebhooks": "1.4.2",
@@ -11,11 +11,11 @@
   "throughput": {
     "messages": 300,
     "dispatchers": 4,
-    "seconds": 3.382,
-    "deliveries_per_second": 88.7,
+    "seconds": 3.175,
+    "deliveries_per_second": 94.5,
     "per_dispatcher_claimed": [
-      70,
       80,
+      70,
       80,
       70
     ],
@@ -93,7 +93,7 @@
     "runtime_store.py": "7732ced16b45ddb9c0964e654685bd7abacf9aade4ea515b5c711027a4a8f17d",
     "store.py": "939990d22bba7d7ee062602aafc90df285800eff74fe7136d49053c757f1d23c",
     "app.py": "faad60053c6fc81bd0af45edb9c40eaec7e73682e81372327e933f730577c2a7",
-    "bootstrap_runtime.py": "14b76269ab83f9138affc8cbfcb5fc91d80886df65b6d03f7db16a43c9e0bf39",
+    "bootstrap_runtime.py": "4f689f9c3216e75e48ec0c502e9c7aebb9f988987ed2d332165c353c23219b0f",
     "verify_webhooks.py": "5366a09e9ecb9cb1cb63e92cc24a3babd00a84084f3fb600ca08a74ec667d2f8"
   }
 }
