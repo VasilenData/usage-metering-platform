@@ -2,7 +2,7 @@
 
 Meterwork tells your system when a monthly statement is published or revised. Each event is a signed HTTPS POST that follows the open [Standard Webhooks](https://www.standardwebhooks.com/) spec, so any of its libraries can check the signature.
 
-**Scope:** synthetic sandbox data on the free-tier demo (Render + Neon). There are no customers and no money. The numbers below come from local and GitHub Actions runs, not from production traffic.
+**Scope:** synthetic sandbox data on the free-tier demo (Render + Neon). There are no customers and no money. The numbers below come from local runs, GitHub Actions and a smoke test of the free-tier service, not from production traffic.
 
 ## Try it in two minutes
 
@@ -137,7 +137,9 @@ Both functions are owned by the no-login `meter_control` role with a fixed `pg_c
 | Another account | Sees and changes nothing |
 | Dispatch login | Two functions, no table access |
 
-That run sent 300 messages in 3.18 s (94.5 per second) with a new TLS connection per message, and all 316 requests the receiver got passed the reference library's signature check. It was loopback on one machine with local PostgreSQL 17, so it shows that the leasing works under concurrency, not how fast a hosted service would be. The same script runs on every push in [CI](../.github/workflows/ci.yml).
+That run sent 300 messages in 3.18 s (94.5 per second) with a new TLS connection per message, and all 316 requests the receiver got passed the reference library's signature check. It was loopback on one machine with local PostgreSQL 17, so it shows that the leasing works under concurrency, not how fast a hosted service would be. The same script runs on every push in [CI](../.github/workflows/ci.yml); the first run with it, [52477737594](https://github.com/VasilenData/usage-metering-platform/actions/runs/52477737594), passed 12 of 12 alongside 305 Python tests with no failures or skips, and checked the published file above against its own source commit.
+
+**Live.** The [daily smoke test](DEPLOY.md#proof) against https://meterwork.onrender.com registers the test inbox, publishes and revises a statement, and requires both events to arrive with valid signatures. First run on 29 December 2026: 21 of 21 checks ([smoke-2026-12-29.json](live/smoke-2026-12-29.json)).
 
 Tests: [tests/test_webhooks.py](../tests/test_webhooks.py) (signing, URL rules, timeouts, retry schedule) and [tests/test_webhooks_pg.py](../tests/test_webhooks_pg.py) (outbox, leases, row security, logins). A mutation check that breaks eight safety rules one at a time (`SKIP LOCKED` removed, lease token ignored, outbox write dropped, only the first resolved address checked, replay window removed, redirects hidden, and two more) is caught by the tests in all eight cases.
 
