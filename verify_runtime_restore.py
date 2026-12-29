@@ -27,7 +27,17 @@ from verify_http import server
 from verify_workload import sql_totals
 
 ROOT = Path(__file__).resolve().parent
-TABLES = ("tenants", "usage_events", "prices", "product_events", "statements")
+TABLES = (
+    "tenants",
+    "usage_events",
+    "prices",
+    "product_events",
+    "statements",
+    "webhook_endpoints",
+    "webhook_outbox",
+    "webhook_attempts",
+    "webhook_inbox",
+)
 
 
 @contextmanager
@@ -48,12 +58,15 @@ def fresh_database(admin_url, *, closed=True):
             conn.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
-def fingerprint(admin_url):
+LEDGER_TABLES = TABLES[:5]  # the account and ledger tables every schema version has
+
+
+def fingerprint(admin_url, tables=TABLES):
     """Hash every column, including account metadata, without exporting its values."""
     with psycopg.connect(admin_url, row_factory=dict_row) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         result = {}
-        for table in TABLES:
+        for table in tables:
             rows = conn.execute(sql.SQL("SELECT * FROM public.{}").format(sql.Identifier(table))).fetchall()
             ordered = sorted(canonical(row) for row in rows)
             result[table] = {"rows": len(rows), "sha256": digest(ordered)}
@@ -222,7 +235,7 @@ def run(admin_url, *, pg_bin=""):
             check(
                 "Restored complete data before permission changes",
                 fingerprint(target_url) == before,
-                "All five tables, every column; only counts and digests leave the private exercise",
+                "All nine tables, every column; only counts and digests leave the private exercise",
             )
             target_old_runtime = make_conninfo(target_url, user="meter_api_runtime", password=source_password)
             try:
@@ -248,8 +261,8 @@ def run(admin_url, *, pg_bin=""):
                 ).fetchone()[0]
             check(
                 "No-owner restore actually loses reviewed function ownership",
-                wrong_owners == 6,
-                "Counterexample: six restored control functions belong to the restore administrator",
+                wrong_owners == 10,
+                "Counterexample: all ten restored definer functions belong to the restore administrator",
             )
             target_password = secrets.token_urlsafe(32)
             configure_runtime(target_url, target_password)
@@ -272,13 +285,13 @@ def run(admin_url, *, pg_bin=""):
                 ).fetchone()[0]
                 check(
                     "Restored control ownership and PUBLIC function ACLs hardened",
-                    len(functions) == 6
+                    len(functions) == 10
                     and public_execute == 0
                     and all(
                         f[1:] == (True, ["search_path=pg_catalog"], "meter_control", False, False)
                         for f in functions
                     ),
-                    "Six fixed SECURITY DEFINER functions; NOLOGIN owner; no PUBLIC execution",
+                    "Ten fixed SECURITY DEFINER functions (six control, four webhook); NOLOGIN owner; no PUBLIC execution",
                 )
                 conn.execute(
                     sql.SQL("GRANT CONNECT ON DATABASE {} TO meter_api_runtime").format(
@@ -464,7 +477,7 @@ def run(admin_url, *, pg_bin=""):
             check(
                 "Source database remains unchanged",
                 report["source_unchanged"],
-                "Target-only replays/corrections; source five-table digests unchanged",
+                "Target-only replays/corrections; source nine-table digests unchanged",
             )
     report["source_files"] = {
         name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
@@ -475,6 +488,7 @@ def run(admin_url, *, pg_bin=""):
             "runtime_store.py",
             "store.py",
             "schema.sql",
+            "webhook_schema.sql",
             "app.py",
             "billing.py",
             "demo.py",
