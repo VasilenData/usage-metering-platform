@@ -2,8 +2,10 @@
 
 Exercises the public read paths and one sandbox tenant's write path:
 ingest, exact retry (counted once), conflicting reuse (409), statement
-publication, a correction and a second statement revision. Writes a JSON
-record with status codes, timings and the checks that passed.
+publication, a correction and a second statement revision. It also registers
+the built-in webhook test inbox and requires signed statement.published and
+statement.revised deliveries whose amounts agree. Writes a JSON record with
+status codes, timings and the checks that passed.
 
     python verify_live.py --base-url https://example.onrender.com --output docs/live/smoke.json
 """
@@ -65,6 +67,26 @@ def run(base_url, output, timeout):
         token = sandbox.json()["token"]
         auth = {"Authorization": f"Bearer {token}"}
 
+        dispatcher = record("webhook dispatcher status", *timed(client, "GET", "/internal/webhooks"))
+        checks["webhook_dispatcher_enabled"] = (
+            dispatcher.status_code == 200 and dispatcher.json().get("enabled") is True
+        )
+        unsafe = record(
+            "register a cloud-metadata webhook URL",
+            *timed(
+                client, "POST", "/api/webhooks", json={"url": "https://169.254.169.254/latest"}, headers=auth
+            ),
+        )
+        checks["webhook_unsafe_url_refused"] = unsafe.status_code == 422
+        inbox = record(
+            "create webhook test inbox",
+            *timed(client, "POST", "/api/webhooks", json={"inbox": True}, headers=auth),
+        )
+        endpoint = inbox.json() if inbox.status_code == 201 else {}
+        checks["webhook_inbox_created"] = str(endpoint.get("secret", "")).startswith("whsec_") and str(
+            endpoint.get("url", "")
+        ).startswith(base_url + "/api/hooks/inbox/we_")
+
         now = datetime.now(UTC).replace(microsecond=0)
         month = now.strftime("%Y-%m")
         event_id = "smoke-" + uuid.uuid4().hex[:12]
@@ -117,6 +139,34 @@ def run(base_url, output, timeout):
         checks["statement_republished"] = stmt2.status_code == 200
         revisions = listing.json() if listing.status_code == 200 else []
         checks["two_statement_revisions_kept"] = isinstance(revisions, list) and len(revisions) == 2
+
+        # Both revisions should arrive, signed, within a minute; the inbox checks each signature on arrival.
+        events = {}
+        if endpoint.get("id"):
+            deadline = time.monotonic() + 60
+            while True:
+                response, ms = timed(client, "GET", f"/api/webhooks/{endpoint['id']}/inbox", headers=auth)
+                received = response.json() if response.status_code == 200 else []
+                events = {m["body"]["type"]: m for m in received if isinstance(m.get("body"), dict)}
+                if {
+                    "statement.published",
+                    "statement.revised",
+                } <= events.keys() or time.monotonic() > deadline:
+                    break
+                time.sleep(2)
+            record("webhook inbox after both revisions", response, ms)
+        published = events.get("statement.published", {})
+        revised = events.get("statement.revised", {})
+        checks["webhooks_delivered_for_both_revisions"] = bool(published and revised)
+        checks["webhook_signatures_valid"] = bool(
+            published.get("signature_valid") and revised.get("signature_valid")
+        )
+        before, after = published.get("body", {}).get("data", {}), revised.get("body", {}).get("data", {})
+        checks["revised_event_carries_the_change"] = (
+            bool(before and after)
+            and after.get("previous_revision") == before.get("revision")
+            and after.get("amount_microusd") - before.get("amount_microusd") == after.get("change_microusd")
+        )
 
         other = record("create second tenant", *timed(client, "POST", "/api/sandbox"))
         other_auth = {"Authorization": f"Bearer {other.json()['token']}"}
