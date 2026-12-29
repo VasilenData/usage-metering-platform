@@ -59,8 +59,41 @@ def configure_runtime(admin_url, runtime_password, dispatch_password=None):
             )
         # Additive and idempotent: an existing or restored database gains the webhook tables here.
         conn.execute(Path(__file__).with_name("webhook_schema.sql").read_text(encoding="utf-8"))
+        borrowed = _borrow_control_ownership(conn)
         conn.execute(Path(__file__).with_name("runtime_schema.sql").read_text(encoding="utf-8"))
+        _return_control_ownership(conn, borrowed)
     return store
+
+
+def _borrow_control_ownership(conn):
+    """Let a managed-cloud owner re-run the reviewed script, for this transaction only.
+
+    Re-creating functions and tables that meter_control already owns needs that owner's rights. A superuser has
+    them. A managed owner such as Neon's (CREATEROLE, created the roles with createrole_self_grant=set) may only
+    SET ROLE meter_control, so the second run failed with "must be owner". It holds ADMIN on the role, so it can
+    inherit it briefly. Returns the previous grant so the caller restores it exactly before commit; an error
+    rolls the whole transaction back, grant included.
+    """
+    if conn.execute("SELECT pg_has_role(current_user, 'meter_control', 'USAGE') AS inherits").fetchone()[
+        "inherits"
+    ]:
+        return None
+    previous = conn.execute(
+        "SELECT inherit_option FROM pg_auth_members WHERE roleid='meter_control'::regrole "
+        "AND member=current_user::regrole AND grantor=current_user::regrole"
+    ).fetchone()
+    conn.execute("GRANT meter_control TO CURRENT_USER WITH INHERIT TRUE")
+    return {"existed": previous is not None, "inherit": bool(previous and previous["inherit_option"])}
+
+
+def _return_control_ownership(conn, borrowed):
+    if borrowed is None:
+        return
+    if borrowed["existed"]:
+        option = sql.SQL("TRUE" if borrowed["inherit"] else "FALSE")
+        conn.execute(sql.SQL("GRANT meter_control TO CURRENT_USER WITH INHERIT {}").format(option))
+    else:
+        conn.execute("REVOKE meter_control FROM CURRENT_USER GRANTED BY CURRENT_USER")
 
 
 def bootstrap(admin_url, runtime_password, dispatch_password=None):
