@@ -200,7 +200,7 @@ def main():
         )
         check(
             "Control functions have restricted ownership and execution",
-            len(functions) == 6
+            len(functions) == 8
             and not public_grants
             and all(
                 f["prosecdef"]
@@ -209,7 +209,8 @@ def main():
                 and not f["rolsuper"]
                 for f in functions
             ),
-            "Six fixed SECURITY DEFINER functions; NOLOGIN nonsuperuser owner; no PUBLIC execution",
+            "Eight fixed SECURITY DEFINER functions (six control, two webhook); NOLOGIN nonsuperuser owner; "
+            "no PUBLIC execution",
         )
 
         with server(Path.cwd(), runtime_url, runtime=True) as client:
