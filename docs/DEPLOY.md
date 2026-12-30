@@ -65,6 +65,20 @@ The 2026-12-29 webhook release changed the database, so the order mattered. The 
 
 **A bug this caught before it reached Neon.** The upgrade was rehearsed first on a local PostgreSQL 18.7 (Neon's version) with an owner role copied from Neon's attributes: not a superuser, `CREATEROLE`, `BYPASSRLS`, and allowed to `SET ROLE meter_control` without inheriting its rights. The first upgrade there failed with `must be owner of table admission_windows`. Every test had bootstrapped as a superuser, so none had seen it, and the earlier code had the same flaw. `configure_runtime` now inherits `meter_control` for its own transaction only and restores the owner's grant exactly before commit. [tests/test_managed_owner.py](../tests/test_managed_owner.py) reproduces Neon's owner model and fails without the fix.
 
+## Reading the load-shedding counters
+
+`GET /internal/admission` returns the in-flight cap and two counters for the worker process that answers:
+
+```json
+{"limit": 8, "in_flight": 0, "shed": 0}
+```
+
+- `limit` is `METER_MAX_IN_FLIGHT` (0 turns shedding off).
+- `in_flight` is how many `/api/` requests that worker is serving right now. The request to this endpoint is not counted.
+- `shed` is how many `/api/` requests that worker answered with 503 because it was at the limit, since it started.
+
+The numbers are per worker, not per service. With more than one worker, repeated calls may be answered by different workers and return different counters. The counters reset when the process restarts, and the free tier restarts it after sleep. The path is outside `/api/`, so it is never shed itself. It needs no token. Check it with `curl https://meterwork.onrender.com/internal/admission`. It was deployed to Render on 2026-12-28 (see Proof above).
+
 ## Limits
 
 - **The service sleeps after 15 minutes idle.** The first request after that can take up to about a minute while it wakes ([Render free tier](https://render.com/docs/free)). Neon's free compute also scales to zero.
