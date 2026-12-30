@@ -2,6 +2,7 @@
 pytest==9.2.0
 httpx==0.28.1
 hypothesis==6.170.15
+schemathesis==4.36.5
 ruff==0.17.5
 standardwebhooks==1.4.2
 trustme==1.2.1
