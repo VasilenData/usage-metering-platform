@@ -14,9 +14,11 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from starlette.concurrency import run_in_threadpool
+from starlette.routing import Match
 
 from analytics import assigned_variant
 from billing import month_bounds
@@ -77,6 +79,10 @@ async def lifespan(application):
 app = FastAPI(
     title="Meterwork - usage and product evidence",
     version="1.0.0",
+    description=(
+        "Every /api request body is JSON of at most 8 KB, nested at most 64 levels, with no duplicate keys, "
+        "no non-finite numbers and no U+0000 in any string, because PostgreSQL cannot store it."
+    ),
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
@@ -87,11 +93,61 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class FieldIssue(BaseModel):
+    loc: list[str | int]
+    msg: str
+    type: str
+
+
+class Problem(BaseModel):
+    """Every error body. Schema violations list FastAPI's field issues; broken rules give one sentence."""
+
+    detail: str | list[FieldIssue]
+
+
+class Unavailable(Problem):
+    outcome: Literal["unknown"] | None = Field(
+        default=None, description="Set when a write may have committed; retry with the same event id"
+    )
+
+
+def problem(description, model=Problem):
+    return {"model": model, "description": description}
+
+
+# What each kind of route can answer besides success, so generated clients and Schemathesis see the real contract.
+API_ERRORS = {
+    400: problem("Content-Length is not a valid size"),
+    413: problem("Body larger than 8 KB"),
+    422: problem("Invalid JSON, a field that breaks the schema, or a broken business rule"),
+    429: problem("Request allowance or sandbox capacity used up; see Retry-After"),
+    503: problem("Database briefly unavailable or the worker is full; see Retry-After", Unavailable),
+}
+AUTH = {**API_ERRORS, 401: problem("Missing, invalid or expired sandbox bearer token")}
+LOOKUP = {**AUTH, 404: problem("No such endpoint or delivery in this account")}
+WRITE = {**AUTH, 409: problem("An event id was reused for different content")}
+
+
 class Usage(StrictModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        # Negative units only correct an earlier original, so they need correction_of.
+        json_schema_extra={
+            "anyOf": [
+                {"properties": {"units": {"minimum": 1}}},
+                {"required": ["correction_of"], "properties": {"correction_of": {"type": "string"}}},
+            ]
+        },
+    )
     id: str = Field(min_length=1, max_length=96, pattern=r"^[A-Za-z0-9_.:-]+$")
     source: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:/-]+$")
     occurred_at: AwareDatetime
-    units: StrictInt = Field(ge=-100000, le=100000)
+    units: StrictInt = Field(
+        ge=-100000,
+        le=100000,
+        json_schema_extra={"not": {"const": 0}},
+        description="Non-zero integer literal (1, not 1.0); negative units correct an original",
+    )
     correction_of: str | None = Field(
         default=None, min_length=1, max_length=96, pattern=r"^[A-Za-z0-9_.:-]+$"
     )
@@ -125,7 +181,23 @@ class StatementRequest(StrictModel):
 
 
 class WebhookCreate(StrictModel):
-    url: str | None = Field(default=None, min_length=12, max_length=512)
+    model_config = ConfigDict(
+        extra="forbid",
+        # Either a destination URL or the built-in test inbox; documented so clients and fuzzers know.
+        json_schema_extra={
+            "anyOf": [
+                {"required": ["url"], "properties": {"url": {"type": "string"}}},
+                {"required": ["inbox"], "properties": {"inbox": {"const": True}}},
+            ]
+        },
+    )
+    url: str | None = Field(
+        default=None,
+        min_length=12,
+        max_length=512,
+        pattern=r"^https://",
+        description="Public https URL on port 443. Private, local and credential-bearing URLs are refused.",
+    )
     inbox: StrictBool = False
 
 
@@ -320,12 +392,12 @@ def dispatcher_status():
     return {"enabled": True, **dispatcher.stats}
 
 
-@app.get("/api/demo")
+@app.get("/api/demo", responses=API_ERRORS)
 def public_demo():
     return overview(store.scoped(demo=True), "demo")
 
 
-@app.post("/api/sandbox", status_code=201)
+@app.post("/api/sandbox", status_code=201, responses=API_ERRORS)
 def sandbox():
     tenant, token = store.scoped().create_tenant()
     return {
@@ -336,22 +408,22 @@ def sandbox():
     }
 
 
-@app.post("/api/demo/run")
+@app.post("/api/demo/run", responses=API_ERRORS)
 def exercise(body: Scenario):
     return run_scenario(store.scoped(), body.scenario)
 
 
-@app.get("/api/overview")
+@app.get("/api/overview", responses=AUTH)
 def tenant_overview(tenant=Depends(identity), runtime=Depends(request_store)):
     return overview(runtime, tenant["id"])
 
 
-@app.post("/api/usage")
+@app.post("/api/usage", responses=WRITE)
 def ingest(body: Usage, tenant=Depends(identity), runtime=Depends(request_store)):
     return runtime.ingest_usage(tenant["id"], body.model_dump())
 
 
-@app.post("/api/events")
+@app.post("/api/events", responses=WRITE)
 def event(body: Product, tenant=Depends(identity), runtime=Depends(request_store)):
     if body.event_name == "exposure":
         if body.experiment_id is None or body.variant != assigned_variant(body.actor_id, body.experiment_id):
@@ -359,7 +431,7 @@ def event(body: Product, tenant=Depends(identity), runtime=Depends(request_store
     return runtime.ingest_product(tenant["id"], body.model_dump())
 
 
-@app.post("/api/assignment")
+@app.post("/api/assignment", responses=WRITE)
 def assign(body: Assignment, tenant=Depends(identity), runtime=Depends(request_store)):
     variant = assigned_variant(body.actor_id, body.experiment_id)
     event_id = "assignment:" + str(uuid.uuid5(uuid.NAMESPACE_URL, body.experiment_id + ":" + body.actor_id))
@@ -400,7 +472,7 @@ def assign(body: Assignment, tenant=Depends(identity), runtime=Depends(request_s
     return {"variant": variant, "event_id": event_id, "experiment_id": body.experiment_id}
 
 
-@app.post("/api/statements")
+@app.post("/api/statements", responses=AUTH)
 def publish(body: StatementRequest, tenant=Depends(identity), runtime=Depends(request_store)):
     month_bounds(body.month)
     result = runtime.publish(tenant["id"], body.month)
@@ -408,30 +480,30 @@ def publish(body: StatementRequest, tenant=Depends(identity), runtime=Depends(re
     return result
 
 
-@app.get("/api/statements")
+@app.get("/api/statements", responses=AUTH)
 def statements(month: str | None = None, tenant=Depends(identity), runtime=Depends(request_store)):
     rows = runtime.snapshot(tenant["id"])[3]
     return [row for row in rows if month is None or row["month"] == month]
 
 
-@app.post("/api/webhooks", status_code=201)
+@app.post("/api/webhooks", status_code=201, responses=AUTH)
 def create_webhook(body: WebhookCreate, tenant=Depends(identity), runtime=Depends(request_store)):
     return runtime.create_endpoint(
         tenant["id"], url=body.url, inbox=body.inbox, public_url=os.environ.get("METER_PUBLIC_URL")
     )
 
 
-@app.get("/api/webhooks")
+@app.get("/api/webhooks", responses=AUTH)
 def list_webhooks(tenant=Depends(identity), runtime=Depends(request_store)):
     return runtime.list_endpoints(tenant["id"])
 
 
-@app.get("/api/webhooks/deliveries")
+@app.get("/api/webhooks/deliveries", responses=AUTH)
 def webhook_deliveries(tenant=Depends(identity), runtime=Depends(request_store)):
     return runtime.deliveries(tenant["id"])
 
 
-@app.post("/api/webhooks/deliveries/{event_id}/{endpoint_id}/redeliver", status_code=202)
+@app.post("/api/webhooks/deliveries/{event_id}/{endpoint_id}/redeliver", status_code=202, responses=LOOKUP)
 def redeliver(
     event_id: str = MESSAGE_PATH,
     endpoint_id: str = ENDPOINT_PATH,
@@ -443,19 +515,23 @@ def redeliver(
     return result
 
 
-@app.post("/api/webhooks/{endpoint_id}/test", status_code=202)
+@app.post("/api/webhooks/{endpoint_id}/test", status_code=202, responses=LOOKUP)
 def test_webhook(endpoint_id: str = ENDPOINT_PATH, tenant=Depends(identity), runtime=Depends(request_store)):
     result = runtime.enqueue_test(tenant["id"], endpoint_id)
     wake_dispatcher()
     return result
 
 
-@app.get("/api/webhooks/{endpoint_id}/inbox")
+@app.get("/api/webhooks/{endpoint_id}/inbox", responses=LOOKUP)
 def webhook_inbox(endpoint_id: str = ENDPOINT_PATH, tenant=Depends(identity), runtime=Depends(request_store)):
     return runtime.inbox(tenant["id"], endpoint_id)
 
 
-@app.post("/api/hooks/inbox/{endpoint_id}", status_code=204)
+@app.post(
+    "/api/hooks/inbox/{endpoint_id}",
+    status_code=204,
+    responses={**API_ERRORS, 404: problem("No such inbox endpoint")},
+)
 async def inbox_receive(request: Request, endpoint_id: str = ENDPOINT_PATH):
     # A receiver anyone can call, like a real one. The body is already bounded (8 KB) and JSON-checked by the
     # middleware, and the request counted against the caller's anonymous allowance. Nothing is trusted here:
@@ -465,6 +541,24 @@ async def inbox_receive(request: Request, endpoint_id: str = ENDPOINT_PATH):
     if not stored:
         raise HTTPException(404, "Unknown inbox endpoint")
     return Response(status_code=204)
+
+
+@app.api_route(
+    "/api/{rest:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"],
+    include_in_schema=False,
+)
+def api_fallback(request: Request, rest: str):
+    # Reached only when no API route fully matched. Without it the static site below answered
+    # GET /api/sandbox with 404 and OPTIONS with "Allow: GET, HEAD", the site's methods, not the API's.
+    allowed = set()
+    for route in request.app.routes:
+        if isinstance(route, APIRoute) and route.include_in_schema:
+            if route.matches(request.scope)[0] is Match.PARTIAL:
+                allowed |= route.methods
+    if not allowed:
+        raise HTTPException(404, "Not Found")
+    return JSONResponse({"detail": "Method Not Allowed"}, 405, headers={"Allow": ", ".join(sorted(allowed))})
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="web")
