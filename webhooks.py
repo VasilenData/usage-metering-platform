@@ -133,7 +133,10 @@ def check_url(url, *, allow_private=False):
         raise UnsafeDestination("Use an https URL of at most 512 characters")
     if any(ord(ch) < 33 or ord(ch) == 127 for ch in url):
         raise UnsafeDestination("The URL contains spaces or control characters")
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as error:  # e.g. an unbalanced "[" in the host, which urlsplit rejects itself
+        raise UnsafeDestination("The URL is not valid") from error
     if parts.scheme != "https":
         raise UnsafeDestination("Webhook URLs must use https")
     if parts.username is not None or parts.password is not None:
