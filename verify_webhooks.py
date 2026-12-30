@@ -187,10 +187,11 @@ def run(admin_url, *, messages=300, workers=4):
                 listed = api.get("/api/webhooks", headers=auth).json()
                 check(
                     "Three endpoints per sandbox; the secret is shown once",
-                    fourth.status_code == 422
+                    fourth.status_code == 429
                     and len(listed) == 3
                     and all("secret" not in e and e["secret_hint"].endswith("...") for e in listed),
-                    "The fourth registration is refused; listings show only a 10-character hint",
+                    "The fourth registration is refused with 429, like the sandbox's other limits; "
+                    "listings show only a 10-character hint",
                 )
 
                 for n, units in enumerate((120, 80, 45)):
