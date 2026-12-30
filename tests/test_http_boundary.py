@@ -132,3 +132,43 @@ def test_admission_quota_does_not_bound_invalid_bearer_authentication(monkeypatc
     ]
     assert statuses == [401] * 240 + [429] * 5
     assert lookup.calls == 245
+
+
+@pytest.mark.parametrize(
+    "method, path, allow",
+    [
+        ("GET", "/api/sandbox", "POST"),
+        ("DELETE", "/api/usage", "POST"),
+        ("OPTIONS", "/api/overview", "GET"),
+        ("PUT", "/api/statements", "GET, POST"),
+        ("GET", "/api/webhooks/we_00000000000000000000000000000000/test", "POST"),
+    ],
+)
+def test_wrong_method_on_an_api_route_is_405_with_the_routes_methods(method, path, allow):
+    # Found by Schemathesis: the static site answered these with 404, and OPTIONS with "Allow: GET, HEAD".
+    response = TestClient(app.app).request(method, path)
+    assert_protected(response, 405)
+    assert response.headers["allow"] == allow
+    assert response.json() == {"detail": "Method Not Allowed"}
+
+
+def test_unknown_api_path_is_a_protected_json_404():
+    response = TestClient(app.app).get("/api/no-such-route")
+    assert_protected(response, 404)
+    assert response.json() == {"detail": "Not Found"}
+
+
+def test_openapi_documents_every_error_the_api_answers():
+    spec = TestClient(app.app).get("/openapi.json").json()
+    operations = {
+        (method.upper(), path): op for path, item in spec["paths"].items() for method, op in item.items()
+    }
+    assert len(operations) == 19
+    for (method, path), op in operations.items():
+        if path.startswith("/api/"):
+            assert {"413", "422", "429", "503"} <= op["responses"].keys(), (method, path)
+    assert "401" in operations["GET", "/api/overview"]["responses"]
+    assert "404" in operations["POST", "/api/webhooks/{endpoint_id}/test"]["responses"]
+    assert "409" in operations["POST", "/api/usage"]["responses"]
+    detail = spec["components"]["schemas"]["Problem"]["properties"]["detail"]
+    assert {"type": "string"} in detail["anyOf"]  # domain rules answer with one sentence
