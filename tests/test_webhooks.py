@@ -117,6 +117,8 @@ def test_generated_identifiers_match_the_database_formats():
         "https://example.com/\nhook",
         "ftp://example.com/hook",
         "https://example.com:99999/hook",
+        "https://[abc/hook",  # found by Schemathesis: urlsplit raised its own ValueError
+        "https://example.com]/hook",
     ],
 )
 def test_unsafe_urls_are_refused_before_any_lookup(url):
