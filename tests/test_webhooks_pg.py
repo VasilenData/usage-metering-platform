@@ -19,6 +19,7 @@ import webhooks
 from bootstrap_runtime import bootstrap
 from demo import usage
 from runtime_store import RuntimeStore
+from store import Capacity
 from verify_runtime_restore import fresh_database
 
 RUNTIME_PASSWORD = "ci-runtime-disposable-only-20261113"
@@ -167,7 +168,8 @@ def test_endpoint_rules(env):
         runtime.create_endpoint(tenant_id, inbox=True, public_url=None)
     created = [runtime.create_endpoint(tenant_id, url=f"https://hooks.example.com/{n}") for n in range(3)]
     assert all(item["secret"].startswith("whsec_") for item in created)
-    with pytest.raises(ValueError, match="at most 3"):
+    # A full sandbox is a capacity limit (429), like its event limits, not an invalid request (422).
+    with pytest.raises(Capacity, match="at most 3"):
         runtime.create_endpoint(tenant_id, url="https://hooks.example.com/4")
     listed = runtime.list_endpoints(tenant_id)
     assert [row["id"] for row in listed] == [item["id"] for item in created]
