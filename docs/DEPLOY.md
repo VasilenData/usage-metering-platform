@@ -17,6 +17,8 @@ Redeployed on 2026-12-28 at commit be8b71b, which adds the `/internal/admission`
 
 Redeployed on 2026-12-29 at commit 7decae2, which adds [signed webhooks](WEBHOOKS.md). The smoke test now also registers the built-in test inbox and waits for both statement events: **21 of 21** ([smoke-2026-12-29.json](live/smoke-2026-12-29.json)). Both events arrived signed and the revised event's change matched the two amounts.
 
+Redeployed on 2026-12-30 at commit 1b344df, which applies the [API fuzzing fixes](API_FUZZ.md): a wrong method on an API route now answers 405 with the route's methods in `Allow`, and the OpenAPI document states every error the API returns. Smoke test: **21 of 21** ([smoke-2026-12-30.json](live/smoke-2026-12-30.json)); `GET /api/sandbox` on the live URL returns `405` with `Allow: POST`.
+
 It checks health, the served site, security headers, the public demo, 401 without a token, sandbox creation, ingest, an exact retry accepted and counted once, 409 on a conflicting reuse of the same event ID, statement publish, a correction, the republish keeping both revisions, and tenant isolation. Since 2026-12-29 it also checks that the webhook dispatcher is on, that a cloud-metadata URL is refused, and that `statement.published` and `statement.revised` reach the test inbox with valid signatures.
 
 **Checked daily.** [live-smoke.yml](../.github/workflows/live-smoke.yml) reruns the same test from GitHub Actions every day at 05:41 UTC (GitHub may start it late) and fails the run if any check fails. First run, 2026-12-28: 15 of 15 ([run](https://github.com/VasilenData/usage-metering-platform/actions/runs/52248675604)). Each run creates one disposable sandbox that expires after an hour, so the daily check does not grow the database.
