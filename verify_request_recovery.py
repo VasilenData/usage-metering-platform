@@ -79,7 +79,10 @@ def run(admin_url):
                     "AND %s=ANY(pg_blocking_pids(pid))",
                     (blocker_pid,),
                 ).fetchall()
-                if len(rows) >= count:
+                # A backend joins the lock queue (visible to pg_blocking_pids) a moment before it
+                # reports its wait event, so wait until every waiter has reported one. The check
+                # below still requires that report to be a Lock wait.
+                if len(rows) >= count and all(row[1] is not None for row in rows):
                     return [{"wait_type": row[1], "wait_event": row[2]} for row in rows]
                 # Poll an actual observed condition; do not assume a write boundary by sleeping.
                 time.sleep(0.01)
