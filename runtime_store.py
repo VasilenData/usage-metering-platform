@@ -228,7 +228,7 @@ class RuntimeStore(Store):
                 conn.execute("SELECT count(*) AS n FROM webhook_endpoints").fetchone()["n"]
                 >= webhooks.MAX_ENDPOINTS
             ):
-                raise ValueError(f"A sandbox can register at most {webhooks.MAX_ENDPOINTS} webhook endpoints")
+                raise Capacity(f"A sandbox can register at most {webhooks.MAX_ENDPOINTS} webhook endpoints")
             row = conn.execute(
                 "INSERT INTO webhook_endpoints(tenant_id,id,url,secret,inbox) VALUES(%s,%s,%s,%s,%s) "
                 "RETURNING id,url,inbox,created_at",
