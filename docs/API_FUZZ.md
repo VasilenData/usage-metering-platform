@@ -41,4 +41,4 @@ Request rate limits are also out of scope here, because the run would throttle i
 
 ## Result
 
-After the fixes, 300 examples per operation across all 19 operations, valid and invalid, pass with 0 failures (115 s on one machine). The full suite is 315 Python tests.
+After the fixes, 300 examples per operation across all 19 operations, valid and invalid, pass with 0 failures (115 s on one machine). The batch endpoint added on 1 January 2027 makes 20 operations; a rerun at 300 examples each also passed with 0 failures (115 s). The full suite is 353 Python tests.
