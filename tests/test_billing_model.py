@@ -146,7 +146,8 @@ corrections = st.fixed_dictionaries(
     {
         "source": st.sampled_from(SOURCES),
         "id": st.sampled_from(CORRECTION_IDS),
-        "of": st.sampled_from(EVENT_IDS),
+        # Sometimes a correction ID: a correction of a correction must be refused as having no original.
+        "of": st.sampled_from(EVENT_IDS + CORRECTION_IDS[:1]),
         "units": st.integers(-25, -1),
         # Usually the original's time, as a real correction would; sometimes another time, which must be refused.
         "same_time": st.booleans() | st.just(True),
@@ -207,7 +208,9 @@ class BillingModel(RuleBasedStateMachine):
             event(f"single refused: {rejected}")
             with pytest.raises(rejected.kind) as raised:
                 self.api.ingest_usage(self.tenant_id, body)
+            # The same rule must refuse it, not just the same exception type.
             assert type(raised.value) is rejected.kind, (raised.value, rejected)
+            assert str(rejected) in str(raised.value), (raised.value, rejected)
             return
         event("single duplicate" if duplicate else "single stored")
         result = self.api.ingest_usage(self.tenant_id, body)
@@ -244,6 +247,7 @@ class BillingModel(RuleBasedStateMachine):
                 self.api.ingest_usage_batch(self.tenant_id, bodies)
             assert type(raised.value) is rejected.kind, (raised.value, rejected)
             assert str(raised.value).startswith(f"events[{position}]: ")
+            assert str(rejected) in str(raised.value), (raised.value, rejected)
             return  # nothing stored: the model keeps its previous state
         event("batch stored" + (" with duplicates" if any(flags) else ""))
         result = self.api.ingest_usage_batch(self.tenant_id, bodies)
