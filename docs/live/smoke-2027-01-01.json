@@ -1,0 +1,175 @@
+{
+  "generated_at": "2027-01-01T05:56:29.578425+00:00",
+  "base_url": "https://meterwork.onrender.com",
+  "scope": "Bounded smoke test of the free-tier deployment. Not a load or capacity test.",
+  "all_checks_passed": true,
+  "checks": {
+    "healthz_ok": true,
+    "index_served": true,
+    "security_headers": true,
+    "demo_overview": true,
+    "write_requires_token": true,
+    "sandbox_created": true,
+    "webhook_dispatcher_enabled": true,
+    "webhook_unsafe_url_refused": true,
+    "webhook_inbox_created": true,
+    "ingest_accepted": true,
+    "retry_accepted": true,
+    "conflicting_reuse_rejected_409": true,
+    "retry_counted_once": true,
+    "statement_published": true,
+    "correction_accepted": true,
+    "statement_republished": true,
+    "two_statement_revisions_kept": true,
+    "webhooks_delivered_for_both_revisions": true,
+    "webhook_signatures_valid": true,
+    "revised_event_carries_the_change": true,
+    "tenant_isolation": true,
+    "batch_all_or_nothing": true,
+    "batch_retry_counted_once": true
+  },
+  "first_request_ms": 402.3,
+  "warm_healthz_ms_median": 114.8,
+  "steps": [
+    {
+      "step": "healthz (first request, may include wake-up)",
+      "status": 200,
+      "ms": 402.3
+    },
+    {
+      "step": "healthz warm 1",
+      "status": 200,
+      "ms": 113.9
+    },
+    {
+      "step": "healthz warm 2",
+      "status": 200,
+      "ms": 114.8
+    },
+    {
+      "step": "healthz warm 3",
+      "status": 200,
+      "ms": 120.3
+    },
+    {
+      "step": "healthz warm 4",
+      "status": 200,
+      "ms": 114.9
+    },
+    {
+      "step": "healthz warm 5",
+      "status": 200,
+      "ms": 111.2
+    },
+    {
+      "step": "index page",
+      "status": 200,
+      "ms": 103.3
+    },
+    {
+      "step": "public demo overview",
+      "status": 200,
+      "ms": 208.5
+    },
+    {
+      "step": "usage without token",
+      "status": 401,
+      "ms": 121.5
+    },
+    {
+      "step": "create sandbox tenant",
+      "status": 201,
+      "ms": 156.9
+    },
+    {
+      "step": "webhook dispatcher status",
+      "status": 200,
+      "ms": 99.7
+    },
+    {
+      "step": "register a cloud-metadata webhook URL",
+      "status": 422,
+      "ms": 405.0
+    },
+    {
+      "step": "create webhook test inbox",
+      "status": 201,
+      "ms": 166.4
+    },
+    {
+      "step": "ingest usage",
+      "status": 200,
+      "ms": 173.2
+    },
+    {
+      "step": "exact retry of same event",
+      "status": 200,
+      "ms": 194.4
+    },
+    {
+      "step": "same id, different units",
+      "status": 409,
+      "ms": 161.2
+    },
+    {
+      "step": "tenant overview",
+      "status": 200,
+      "ms": 183.5
+    },
+    {
+      "step": "publish statement",
+      "status": 200,
+      "ms": 202.0
+    },
+    {
+      "step": "ingest correction",
+      "status": 200,
+      "ms": 235.9
+    },
+    {
+      "step": "republish statement",
+      "status": 200,
+      "ms": 210.9
+    },
+    {
+      "step": "list statements",
+      "status": 200,
+      "ms": 214.1
+    },
+    {
+      "step": "webhook inbox after both revisions",
+      "status": 200,
+      "ms": 170.6
+    },
+    {
+      "step": "create second tenant",
+      "status": 201,
+      "ms": 130.7
+    },
+    {
+      "step": "second tenant overview",
+      "status": 200,
+      "ms": 185.6
+    },
+    {
+      "step": "batch of 3 with an in-batch correction",
+      "status": 200,
+      "ms": 199.0
+    },
+    {
+      "step": "batch with one bad event",
+      "status": 422,
+      "ms": 166.6
+    },
+    {
+      "step": "exact retry of the batch",
+      "status": 200,
+      "ms": 200.4
+    },
+    {
+      "step": "second tenant overview after batches",
+      "status": 200,
+      "ms": 193.1
+    }
+  ]
+}
