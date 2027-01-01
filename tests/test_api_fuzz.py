@@ -107,6 +107,14 @@ def without_nul(value):
     return value
 
 
+def as_original(body):
+    units = body.get("units")
+    if isinstance(units, float) and units.is_integer():
+        body["units"] = units = int(units)
+    if body.pop("correction_of", None) is not None and isinstance(units, int):
+        body["units"] = abs(units)
+
+
 def follow_server_rules(case):
     if case.meta.generation.mode != GenerationMode.POSITIVE or not isinstance(case.body, dict):
         return
@@ -114,11 +122,13 @@ def follow_server_rules(case):
     if "occurred_at" in body:
         body["occurred_at"] = inside_window(body["occurred_at"])
     if case.operation.path == "/api/usage":
-        units = body.get("units")
-        if isinstance(units, float) and units.is_integer():
-            body["units"] = units = int(units)
-        if body.pop("correction_of", None) is not None and isinstance(units, int):
-            body["units"] = abs(units)
+        as_original(body)
+    if case.operation.path == "/api/usage/batch" and isinstance(body.get("events"), list):
+        for event in body["events"]:
+            if isinstance(event, dict):
+                if "occurred_at" in event:
+                    event["occurred_at"] = inside_window(event["occurred_at"])
+                as_original(event)
     if case.operation.path == "/api/events" and body.get("event_name") == "exposure":
         body["experiment_id"] = "onboarding-v1"
         body["variant"] = assigned_variant(body["actor_id"], "onboarding-v1")
