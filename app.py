@@ -26,7 +26,7 @@ from demo import overview, run_scenario
 from overload import Admission, InFlightLimit, parse_limit
 from rate_limits import TEMPORARY_DATABASE_ERRORS, DatabaseRateLimits
 from runtime_store import RuntimeStore, open_pool
-from store import Capacity, Conflict
+from store import BATCH_LIMIT, Capacity, Conflict
 from webhooks import Dispatcher
 
 logger = logging.getLogger("meter")
@@ -34,6 +34,9 @@ store = None
 limits = DatabaseRateLimits(lambda: store)
 admission = Admission()
 dispatcher = None
+BODY_LIMIT = 8192
+# 100 usage events with every field at its longest come to about 37 KB.
+BATCH_BODY_LIMIT = 65536
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -80,7 +83,8 @@ app = FastAPI(
     title="Meterwork - usage and product evidence",
     version="1.0.0",
     description=(
-        "Every /api request body is JSON of at most 8 KB, nested at most 64 levels, with no duplicate keys, "
+        "Every /api request body is JSON of at most 8 KB (64 KB for /api/usage/batch), nested at most 64 levels, "
+        "with no duplicate keys, "
         "no non-finite numbers and no U+0000 in any string, because PostgreSQL cannot store it."
     ),
     lifespan=lifespan,
@@ -126,6 +130,15 @@ API_ERRORS = {
 AUTH = {**API_ERRORS, 401: problem("Missing, invalid or expired sandbox bearer token")}
 LOOKUP = {**AUTH, 404: problem("No such endpoint or delivery in this account")}
 WRITE = {**AUTH, 409: problem("An event id was reused for different content")}
+BATCH_WRITE = {
+    **WRITE,
+    409: problem("An event id was reused for different content; nothing in the batch was stored"),
+    413: problem("Body larger than 64 KB"),
+    422: problem(
+        "Invalid JSON, a field that breaks the schema, or a broken business rule; nothing was stored"
+    ),
+    429: problem("Request allowance or sandbox capacity used up; nothing in the batch was stored"),
+}
 
 
 class Usage(StrictModel):
@@ -158,6 +171,10 @@ class Usage(StrictModel):
         if value < datetime(2026, 1, 1, tzinfo=UTC) or value > datetime.now(UTC) + timedelta(minutes=5):
             raise ValueError("Occurrence must be from 2026 onward and not in the future")
         return value
+
+
+class UsageBatch(StrictModel):
+    events: list[Usage] = Field(min_length=1, max_length=BATCH_LIMIT)
 
 
 class Product(StrictModel):
@@ -304,14 +321,16 @@ async def protections(request: Request, call_next):
                 raise ValueError("Negative content length")
         except ValueError:
             return await invalid(400, "Invalid content length")
-        if size > 8192:
-            return await invalid(413, "Request exceeds 8KB")
+        limit = BATCH_BODY_LIMIT if request.url.path == "/api/usage/batch" else BODY_LIMIT
+        too_large = f"Request exceeds {limit // 1024}KB"
+        if size > limit:
+            return await invalid(413, too_large)
         chunks = []
         received = 0
         async for chunk in request.stream():
             received += len(chunk)
-            if received > 8192:
-                return await invalid(413, "Request exceeds 8KB")
+            if received > limit:
+                return await invalid(413, too_large)
             chunks.append(chunk)
         # Starlette's cached request replays this bounded body to call_next.
         request._body = b"".join(chunks)
@@ -421,6 +440,12 @@ def tenant_overview(tenant=Depends(identity), runtime=Depends(request_store)):
 @app.post("/api/usage", responses=WRITE)
 def ingest(body: Usage, tenant=Depends(identity), runtime=Depends(request_store)):
     return runtime.ingest_usage(tenant["id"], body.model_dump())
+
+
+@app.post("/api/usage/batch", responses=BATCH_WRITE)
+def ingest_batch(body: UsageBatch, tenant=Depends(identity), runtime=Depends(request_store)):
+    """Up to 100 usage events in one transaction. All are stored or none is; an error names events[i]."""
+    return runtime.ingest_usage_batch(tenant["id"], [event.model_dump() for event in body.events])
 
 
 @app.post("/api/events", responses=WRITE)
