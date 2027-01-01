@@ -202,6 +202,9 @@ class BillingModel(RuleBasedStateMachine):
 
     def single(self, spec):
         body = self.body(spec, self.model)
+        target = self.model.events.get((body["source"], body.get("correction_of")))
+        if target is not None and target[2] is not None:
+            event("correction of a correction")
         try:
             duplicate = self.expect(self.model, body)
         except Rejected as rejected:
@@ -225,6 +228,25 @@ class BillingModel(RuleBasedStateMachine):
     @rule(spec=corrections)
     def send_correction(self, spec):
         self.single(spec)
+
+    @precondition(lambda self: any(of is not None for _, _, of in self.model.events.values()))
+    @rule(data=st.data(), units=st.integers(-25, 25).filter(bool))
+    def correct_a_correction(self, data, units):
+        """A correction that points at another correction, under a fresh identity, so the identity rule
+        cannot refuse it first. Only an original can be corrected."""
+        targets = sorted(k for k, (_, _, of) in self.model.events.items() if of is not None)
+        source, target = data.draw(st.sampled_from(targets))
+        self.fresh += 1
+        self.single(
+            {
+                "source": source,
+                "id": f"x{self.fresh}",
+                "of": target,
+                "units": units,
+                "same_time": True,
+                "at": MOMENTS[0],
+            }
+        )
 
     @rule(specs=st.lists(usage_events | corrections, min_size=1, max_size=6))
     def send_batch(self, specs):
