@@ -177,6 +177,57 @@ def run(base_url, output, timeout):
             isolated.status_code == 200 and isolated.json().get("metering", {}).get("accepted_events") == 0
         )
 
+        # Batch ingestion, in the second tenant after its isolation check: all or nothing, and a retry is free.
+        at = (now - timedelta(minutes=4)).isoformat()
+        batch = {
+            "events": [
+                {"id": event_id + "-b1", "source": "smoke/batch", "occurred_at": at, "units": 40},
+                {"id": event_id + "-b2", "source": "smoke/batch", "occurred_at": at, "units": 25},
+                {
+                    "id": event_id + "-b1-fix",
+                    "source": "smoke/batch",
+                    "occurred_at": at,
+                    "units": -10,
+                    "correction_of": event_id + "-b1",
+                },
+            ]
+        }
+        bad = {
+            "events": [
+                {"id": event_id + "-b3", "source": "smoke/batch", "occurred_at": at, "units": 5},
+                {"id": event_id + "-b4", "source": "smoke/batch", "occurred_at": at, "units": -5},
+            ]
+        }
+        stored = record(
+            "batch of 3 with an in-batch correction",
+            *timed(client, "POST", "/api/usage/batch", json=batch, headers=other_auth),
+        )
+        refused = record(
+            "batch with one bad event",
+            *timed(client, "POST", "/api/usage/batch", json=bad, headers=other_auth),
+        )
+        replayed = record(
+            "exact retry of the batch",
+            *timed(client, "POST", "/api/usage/batch", json=batch, headers=other_auth),
+        )
+        after_batches = record(
+            "second tenant overview after batches", *timed(client, "GET", "/api/overview", headers=other_auth)
+        )
+        batch_metering = after_batches.json().get("metering", {}) if after_batches.status_code == 200 else {}
+        checks["batch_all_or_nothing"] = (
+            stored.status_code == 200
+            and stored.json().get("accepted") == 3
+            and refused.status_code == 422
+            and str(refused.json().get("detail", "")).startswith("events[1]: ")
+            and batch_metering.get("accepted_events") == 3
+            and batch_metering.get("total_units") == 55
+        )
+        checks["batch_retry_counted_once"] = (
+            replayed.status_code == 200
+            and replayed.json().get("duplicates") == 3
+            and batch_metering.get("total_units") == 55
+        )
+
     result = {
         "generated_at": datetime.now(UTC).isoformat(),
         "base_url": base_url,
