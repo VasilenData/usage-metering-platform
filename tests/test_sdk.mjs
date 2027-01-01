@@ -28,6 +28,24 @@ test('retry reuses the same event payload; usage replay never creates a new ID',
   assert.equal(usage[0].headers.Authorization, 'Bearer test-token');
 });
 
+test('a batch retry resends the same event ids, and batch size is bounded', async () => {
+  const bodies = [];
+  let calls = 0;
+  const client = new MeterworkClient('t', { actorId: 'a', fetcher: async (path, options) => {
+    assert.equal(path, '/api/usage/batch');
+    bodies.push(JSON.parse(options.body));
+    return calls++ === 0 ? response({ detail: 'temporary' }, 503) : response({ events: 2, accepted: 2, duplicates: 0 });
+  }});
+  const result = await client.sendUsageBatch([{ units: 3 }, { units: 4, id: 'mine' }]);
+  assert.equal(result.accepted, 2);
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[0], bodies[1]);
+  assert.equal(bodies[0].events[1].id, 'mine');
+  assert.notEqual(bodies[0].events[0].id, bodies[0].events[1].id);
+  await assert.rejects(client.sendUsageBatch([]), /1 to 100/);
+  await assert.rejects(client.sendUsageBatch(Array.from({ length: 101 }, () => ({ units: 1 }))), /1 to 100/);
+});
+
 test('assignment and exposure are distinct; failed exposure can be retried', async () => {
   const requests = [];
   let failExposure = true;
