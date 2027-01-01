@@ -206,8 +206,12 @@ class RuntimeStore(Store):
         return result
 
     def _duplicate(self, tenant_id):
+        self._duplicates(tenant_id, 1)
+
+    def _duplicates(self, tenant_id, count):
+        # The reviewed definer function adds one per call; a batch calls it once per duplicate, in one statement.
         with self.tenant(tenant_id) as conn:
-            conn.execute("SELECT meter_api.count_duplicate()")
+            conn.execute("SELECT meter_api.count_duplicate() FROM generate_series(1, %s)", (count,))
 
     # --- Signed webhooks ------------------------------------------------------------------------------------
     # Reads go through row security; inserts are limited to the caller's account by policy; every other change
