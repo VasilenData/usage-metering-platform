@@ -20,6 +20,9 @@ from billing import canonical, digest, rate, timestamp
 WEBHOOK_TABLES = ("webhook_endpoints", "webhook_outbox", "webhook_attempts", "webhook_inbox")
 
 
+BATCH_LIMIT = 100  # usage events per POST /api/usage/batch
+
+
 class Conflict(ValueError):
     pass
 
@@ -167,10 +170,16 @@ class Store:
             ).fetchone()
 
     def _duplicate(self, tenant_id):
-        with self.admin() as conn:
-            conn.execute("UPDATE tenants SET duplicate_events=duplicate_events+1 WHERE id=%s", (tenant_id,))
+        self._duplicates(tenant_id, 1)
 
-    def ingest_usage(self, tenant_id, body):
+    def _duplicates(self, tenant_id, count):
+        with self.admin() as conn:
+            conn.execute(
+                "UPDATE tenants SET duplicate_events=duplicate_events+%s WHERE id=%s", (count, tenant_id)
+            )
+
+    @staticmethod
+    def _usage_body(body):
         body = dict(body)
         body["occurred_at"] = timestamp(body["occurred_at"])
         body.setdefault("correction_of", None)
@@ -181,56 +190,107 @@ class Store:
             raise ValueError("correction_of must be null or a nonempty event identifier")
         if type(body["units"]) is not int or not -100000 <= body["units"] <= 100000 or body["units"] == 0:
             raise ValueError("Units must be a non-zero integer bounded by 100,000")
-        payload_hash = digest(body)
-        duplicate = False
-        with self.tenant(tenant_id) as conn:
-            existing = conn.execute(
-                "SELECT payload_sha256 FROM usage_events WHERE source=%s AND id=%s",
-                (body["source"], body["id"]),
+        return body, digest(body)
+
+    @staticmethod
+    def _store_usage(conn, tenant_id, body, payload_hash, count=None):
+        """Record one usage event inside the caller's tenant transaction.
+
+        Returns (duplicate, events stored so far). The count is read only when a new event needs it and is
+        carried between calls, so a batch counts the account's events once.
+        """
+        existing = conn.execute(
+            "SELECT payload_sha256 FROM usage_events WHERE source=%s AND id=%s",
+            (body["source"], body["id"]),
+        ).fetchone()
+        if existing:
+            if existing["payload_sha256"] != payload_hash:
+                raise Conflict("Event identity reused with different content")
+            return True, count
+        if count is None:
+            count = conn.execute("SELECT count(*) AS n FROM usage_events").fetchone()["n"]
+        if count >= 500:
+            raise Capacity("Sandbox usage limit: 500 unique events")
+        if body["correction_of"]:
+            original = conn.execute(
+                "SELECT * FROM usage_events WHERE source=%s AND id=%s",
+                (body["source"], body["correction_of"]),
             ).fetchone()
-            if existing:
-                if existing["payload_sha256"] != payload_hash:
-                    raise Conflict("Event identity reused with different content")
-                duplicate = True
-            else:
-                count = conn.execute("SELECT count(*) AS n FROM usage_events").fetchone()["n"]
-                if count >= 500:
-                    raise Capacity("Sandbox usage limit: 500 unique events")
-                if body["correction_of"]:
-                    original = conn.execute(
-                        "SELECT * FROM usage_events WHERE source=%s AND id=%s",
-                        (body["source"], body["correction_of"]),
-                    ).fetchone()
-                    if not original or original["correction_of"]:
-                        raise ValueError(
-                            "Correction requires an existing original in this account and source"
-                        )
-                    if original["occurred_at"] != body["occurred_at"]:
-                        raise ValueError("Correction occurrence time must match original")
-                    balance = conn.execute(
-                        "SELECT sum(units) AS units FROM usage_events WHERE source=%s AND (id=%s OR correction_of=%s)",
-                        (body["source"], body["correction_of"], body["correction_of"]),
-                    ).fetchone()["units"]
-                    if balance + body["units"] < 0:
-                        raise ValueError("Correction would create negative usage")
-                elif body["units"] < 0:
-                    raise ValueError("Negative usage requires correction_of")
-                conn.execute(
-                    "INSERT INTO usage_events(tenant_id,source,id,occurred_at,units,correction_of,payload_sha256) "
-                    "VALUES(%s,%s,%s,%s,%s,%s,%s)",
-                    (
-                        tenant_id,
-                        body["source"],
-                        body["id"],
-                        body["occurred_at"],
-                        body["units"],
-                        body["correction_of"],
-                        payload_hash,
-                    ),
-                )
+            if not original or original["correction_of"]:
+                raise ValueError("Correction requires an existing original in this account and source")
+            if original["occurred_at"] != body["occurred_at"]:
+                raise ValueError("Correction occurrence time must match original")
+            balance = conn.execute(
+                "SELECT sum(units) AS units FROM usage_events WHERE source=%s AND (id=%s OR correction_of=%s)",
+                (body["source"], body["correction_of"], body["correction_of"]),
+            ).fetchone()["units"]
+            if balance + body["units"] < 0:
+                raise ValueError("Correction would create negative usage")
+        elif body["units"] < 0:
+            raise ValueError("Negative usage requires correction_of")
+        conn.execute(
+            "INSERT INTO usage_events(tenant_id,source,id,occurred_at,units,correction_of,payload_sha256) "
+            "VALUES(%s,%s,%s,%s,%s,%s,%s)",
+            (
+                tenant_id,
+                body["source"],
+                body["id"],
+                body["occurred_at"],
+                body["units"],
+                body["correction_of"],
+                payload_hash,
+            ),
+        )
+        return False, count + 1
+
+    def ingest_usage(self, tenant_id, body):
+        body, payload_hash = self._usage_body(body)
+        with self.tenant(tenant_id) as conn:
+            duplicate, _ = self._store_usage(conn, tenant_id, body, payload_hash)
         if duplicate:
             self._duplicate(tenant_id)
         return {"id": body["id"], "accepted": not duplicate, "duplicate": duplicate}
+
+    def ingest_usage_batch(self, tenant_id, events):
+        """Record up to 100 usage events in one transaction: all of them, or none.
+
+        Each event keeps the single-event rules: a replayed event is a duplicate, a reused identity with
+        different content is a conflict, and a correction may refer to an original earlier in the same batch.
+        An error names the event by its position and rolls the whole batch back, so the same batch can be
+        retried as is.
+        """
+        if not 1 <= len(events) <= BATCH_LIMIT:
+            raise ValueError(f"A batch holds 1 to {BATCH_LIMIT} events")
+        prepared = []
+        for position, event in enumerate(events):
+            try:
+                prepared.append(self._usage_body(event))
+            except ValueError as error:
+                raise ValueError(f"events[{position}]: {error}") from error
+        results, duplicates, count = [], 0, None
+        with self.tenant(tenant_id) as conn:
+            for position, (body, payload_hash) in enumerate(prepared):
+                try:
+                    duplicate, count = self._store_usage(conn, tenant_id, body, payload_hash, count)
+                except ValueError as error:
+                    raise type(error)(f"events[{position}]: {error}") from error
+                duplicates += duplicate
+                results.append(
+                    {
+                        "source": body["source"],
+                        "id": body["id"],
+                        "accepted": not duplicate,
+                        "duplicate": duplicate,
+                    }
+                )
+        if duplicates:
+            self._duplicates(tenant_id, duplicates)
+        return {
+            "events": len(results),
+            "accepted": len(results) - duplicates,
+            "duplicates": duplicates,
+            "results": results,
+        }
 
     def ingest_product(self, tenant_id, body):
         body = dict(body)
