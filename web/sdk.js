@@ -67,6 +67,15 @@ export class MeterworkClient {
     this.exposed = true;
   }
 
+  /** Up to 100 usage events in one request, stored together or not at all. Ids are fixed before the first
+   * attempt, so a retry after a lost response is a duplicate, never a second charge. */
+  async sendUsageBatch(events) {
+    if (!Array.isArray(events) || events.length < 1 || events.length > 100) throw new Error('Send 1 to 100 usage events per batch.');
+    const occurredAt = new Date().toISOString();
+    const body = { events: events.map(event => ({ id: crypto.randomUUID(), source: 'meterwork-browser', occurred_at: occurredAt, ...event })) };
+    return this.request('/api/usage/batch', { method: 'POST', body, retry: true });
+  }
+
   async sendUsage(units, replay = false) {
     if (!Number.isSafeInteger(units) || units < 1 || units > 1000) throw new Error('Choose a whole number from 1 to 1,000 units.');
     if (replay && !this.lastUsage) throw new Error('Send an event before replaying it.');
