@@ -163,12 +163,14 @@ def test_openapi_documents_every_error_the_api_answers():
     operations = {
         (method.upper(), path): op for path, item in spec["paths"].items() for method, op in item.items()
     }
-    assert len(operations) == 19
+    assert len(operations) == 20
     for (method, path), op in operations.items():
         if path.startswith("/api/"):
             assert {"413", "422", "429", "503"} <= op["responses"].keys(), (method, path)
     assert "401" in operations["GET", "/api/overview"]["responses"]
     assert "404" in operations["POST", "/api/webhooks/{endpoint_id}/test"]["responses"]
     assert "409" in operations["POST", "/api/usage"]["responses"]
+    batch = operations["POST", "/api/usage/batch"]["responses"]
+    assert "409" in batch and batch["413"]["description"] == "Body larger than 64 KB"
     detail = spec["components"]["schemas"]["Problem"]["properties"]["detail"]
     assert {"type": "string"} in detail["anyOf"]  # domain rules answer with one sentence
